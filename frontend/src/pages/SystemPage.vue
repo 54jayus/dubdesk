@@ -135,7 +135,7 @@ onBeforeUnmount(() => clearInterval(timer))
           <button class="btn primary" :disabled="creating" @click="createBackup">{{ creating ? '备份中…' : '立即备份' }}</button>
         </div>
         <div class="muted small">
-          备份包含数据库（文稿、片段、词典、音色信息）和音色参考录音，不含 backend/.env 里的口令和密钥。
+          备份包含数据库（文稿、片段、词典、音色信息，以及在「设置」里改过的口令、API 密钥和 AI 接入令牌）和音色参考录音，请妥善保管备份文件；不含 backend/.env。
           恢复需要先停止服务，再运行 <code>scripts/restore.py</code>（见部署文档「备份与恢复」）。
         </div>
         <table>
