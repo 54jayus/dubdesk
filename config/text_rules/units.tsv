@@ -4,6 +4,10 @@
 # wetext = WeTextProcessing（Apache-2.0，https://github.com/wenet-e2e/WeTextProcessing）tn/chinese/data/measure/units_en.tsv；本文件对其做了修改：按国际单位大小写整理、与 GB 3100 名称核对并补充单位。见 THIRD_PARTY_NOTICES.md。
 # 改动前须查证并更新来源。
 km/h	千米每小时	multi	GB 3100/3102.5
+m/s²	米每二次方秒	multi	GB 3102.1（加速度）
+kg/m³	千克每立方米	multi	GB 3102.3（密度）
+g/cm³	克每立方厘米	multi	GB 3102.3（密度）
+km/s	千米每秒	multi	GB 3102.1（速度）
 m/s	米每秒	multi	GB 3100/3102.5
 kWh	千瓦时	multi	GB 3100/3102.5
 km²	平方千米	multi	GB 3100/3102.5

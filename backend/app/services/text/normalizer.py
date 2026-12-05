@@ -27,7 +27,7 @@ _PLACEHOLDER_WORDS = {
 }
 _OPS = "".join(_PLACEHOLDER_WORDS)
 
-_OPERAND = r"[0-9A-Za-z)\]²³¹⁰⁴⁵⁶⁷⁸⁹πα-ωΑ-Ω%°]"
+_OPERAND = r"[0-9A-Za-z)\]\ue2ff²³¹⁰⁴⁵⁶⁷⁸⁹πα-ωΑ-Ω%°]"
 _OPERAND_RE = re.compile(_OPERAND)
 
 # ---- 全角转半角（只转数字、字母和数学符号，保留中文标点） -------------------
@@ -71,8 +71,10 @@ def _symbol_tables() -> dict[str, dict[str, str]]:
 
 _SYMBOL_TABLES = _symbol_tables()
 
+_SUP_DIGITS = "⁰¹²³⁴⁵⁶⁷⁸⁹"
+# 数值可以带上标幂次（3×10⁸ m/s）
 _MULTI_UNIT_RE = re.compile(
-    r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s?("
+    r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?(?:⁻?[" + _SUP_DIGITS + r"]+)?)\s?("
     + "|".join(re.escape(u) for u in sorted(_MULTI_UNITS, key=len, reverse=True))
     + r")(?![A-Za-z0-9²³])"
 )
@@ -84,6 +86,13 @@ _SINGLE_UNIT_RE = re.compile(
 _CN_NUM_UNIT_RE = re.compile(
     r"([零一二两三四五六七八九十百千万点])\s?("
     + "|".join(re.escape(u) for u in sorted(_MULTI_UNITS, key=len, reverse=True) if len(u) >= 2)
+    + r")(?![A-Za-z0-9²³])"
+)
+
+# 「单位」后面单独写的单位符号：压强的单位是 Pa → 帕
+_NAMED_UNIT_RE = re.compile(
+    r"(单位(?:是|为|：|:)?\s*)("
+    + "|".join(re.escape(u) for u in sorted([*_MULTI_UNITS, *_SINGLE_UNITS], key=len, reverse=True))
     + r")(?![A-Za-z0-9²³])"
 )
 
@@ -104,6 +113,13 @@ _SUBSCRIPT_RE = re.compile("[" + "".join(_SUBSCRIPTS) + "]+")
 
 # 型号、标准号里的数字逐位读：DAC0832 → D A C 零八三二，GB/T 50063 → G B T 五零零六三
 _CODE_DIGITS_RE = re.compile(r"(?<=[A-Za-z])\d{3,}")
+# 字母、数字交替且数字夹在字母之间的型号：STC89C52 → S T C 八九 C 五二（R1、V2 这类编号不受影响）
+_MODEL_CODE_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]+\d+[A-Za-z][A-Za-z0-9]*")
+# 绝对值：|x| → x的绝对值（只处理不含汉字的短算式）
+ABS_MARK = "\ue2ff"  # 私用区字符，在 _OPERAND 中视为操作数
+_ABS_RE = re.compile(r"\|([^|\u4e00-\u9fff，。]{1,20})\|")
+# 三角函数后紧跟的角度：sin30° → sin 30度
+_TRIG_DEG_RE = re.compile(r"(?<=sin|cos|tan|cot)(?=\d+(?:\.\d+)?°)")
 _STANDARD_RE = re.compile(r"(?<![A-Za-z])((?:GB|JGJ|DL|JB|IEC|ISO)(?:/[TZ])?)\s*(\d+(?:[.\-]\d+)*)")
 # 特服号码：拨 119 → 拨幺幺九
 _HOTLINE_RE = re.compile(r"(拨打|拨|打|呼叫|电话)\s*(1[12]\d)(?!\d)")
@@ -193,6 +209,8 @@ def _year_or_time(s: str) -> str:
 
 
 def _units(s: str) -> str:
+    s = _TRIG_DEG_RE.sub(" ", s)
+    s = _NAMED_UNIT_RE.sub(lambda m: m.group(1) + (_MULTI_UNITS.get(m.group(2)) or _SINGLE_UNITS[m.group(2)]), s)
     s = _MULTI_UNIT_RE.sub(lambda m: m.group(1) + _MULTI_UNITS[m.group(2)], s)
     s = _SINGLE_UNIT_RE.sub(lambda m: m.group(1) + _SINGLE_UNITS[m.group(2)], s)
     # 已写成中文数字的数值后面的单位：二十KHz → 二十千赫兹
@@ -214,8 +232,12 @@ def _powers(s: str) -> str:
 
     def sup(m: re.Match[str]) -> str:
         digits = "".join(_SUPERSCRIPTS[c] for c in m.group(2))
+        # 指数直接写成中文：否则「2次方」会被数量词规则读成「两次方」
         if m.group(1):
-            return "的负" + digits + "次方"
+            return "的负" + number_to_cn(digits, None) + "次方"
+        # 科学计数法 10³ 读「十的三次方」，不读「十的立方」
+        if re.search(r"(?<![\d.])10\s*$", s[:m.start()]):
+            return "的" + number_to_cn(digits, None) + "次方"
         return "的" + _power_word(digits)
 
     s = re.sub("(⁻)?([" + "".join(_SUPERSCRIPTS) + "]+)", sup, s)
@@ -247,7 +269,8 @@ def _numbers(s: str) -> str:
         before = s[m.start() - 1] if m.start() > 0 else ""
         after = s[m.end():m.end() + 2]
         prefix = "负" if neg else ""
-        if fp is None and len(ip) == 4 and after.startswith("年") and not after.startswith("年级"):
+        year_after = s[m.end():m.end() + 4].lstrip(" ")  # 2026 年
+        if fp is None and len(ip) == 4 and year_after.startswith("年") and not year_after.startswith("年级"):
             return prefix + digits_to_cn(ip)
         if fp is None and len(ip) >= 11:
             return prefix + digits_to_cn(ip)
@@ -298,6 +321,7 @@ def _codes(s: str) -> str:
     s = _STANDARD_RE.sub(lambda m: m.group(1).replace("/", " ") + " " + digits_to_cn(m.group(2).replace(".", "点").replace("-", "杠")), s)
     s = _HOTLINE_RE.sub(lambda m: m.group(1) + digits_to_cn(m.group(2)).replace("一", "幺"), s)
     s = _CODE_DIGITS_RE.sub(lambda m: digits_to_cn(m.group(0)), s)
+    s = _MODEL_CODE_RE.sub(lambda m: re.sub(r"\d+", lambda d: digits_to_cn(d.group(0)), m.group(0)), s)
     s = _LETTER_SLASH_RE.sub(lambda m: m.group(1).replace("/", " "), s)
     return s
 
@@ -333,7 +357,10 @@ def normalize(text: str, subject: str = "general", readings: dict[str, str] | No
     s = re.sub(r"^(\d+)-(\d+)(?=\s)", lambda m: m.group(1) + "杠" + m.group(2), s)  # 行首章节号 6-3
     s = _year_or_time(s)
     s = _ranges(s)
+    # 绝对值先去掉竖线、在后面放占位符：竖线里的负号按「负」读，竖线外的运算符照常识别
+    s = _ABS_RE.sub(lambda m: m.group(1).strip() + ABS_MARK, s)
     s = _replace_operators(s, symbols)
+    s = s.replace(ABS_MARK, "的绝对值")
     s = _units(s)
     s = _powers(s)
     s = _percent_fraction(s)
