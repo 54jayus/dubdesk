@@ -29,10 +29,12 @@ const active = (m: string[]) => m.includes(String(route.name))
 // 当前页指示点在导航项之间滑动
 const navEl = ref<HTMLElement | null>(null)
 const glide = ref({ x: 0, y: 0, show: false })
+const glideAnim = ref(false) // 第一次定位不做动画，之后切换页面才滑动
 async function moveGlide() {
   await nextTick()
   const a = navEl.value?.querySelector<HTMLElement>('a.on')
   glide.value = a ? { x: a.offsetLeft, y: a.offsetTop + a.offsetHeight / 2, show: true } : { ...glide.value, show: false }
+  if (a && !glideAnim.value) requestAnimationFrame(() => requestAnimationFrame(() => (glideAnim.value = true)))
 }
 watch(() => route.name, moveGlide)
 window.addEventListener('resize', moveGlide)
@@ -82,7 +84,7 @@ onMounted(() => {
       <router-link to="/projects" class="brand">DubDesk</router-link>
       <div class="tagline">AI 配音工作台</div>
       <nav ref="navEl" aria-label="主导航">
-        <span class="glide" :class="{ show: glide.show }" :style="{ '--gx': glide.x + 'px', '--gy': glide.y + 'px' }" aria-hidden="true" />
+        <span class="glide" :class="{ show: glide.show, anim: glideAnim }" :style="{ '--gx': glide.x + 'px', '--gy': glide.y + 'px' }" aria-hidden="true" />
         <router-link v-for="n in NAV" :key="n.to" :to="n.to" :class="{ on: active(n.match) }">{{ n.label }}</router-link>
       </nav>
 
@@ -124,7 +126,8 @@ onMounted(() => {
 .brand:hover { text-decoration: none; }
 .tagline { color: var(--faint); font-size: 12px; margin-top: 4px; letter-spacing: 0.08em; }
 nav { display: flex; flex-direction: column; gap: 2px; margin-top: 40px; position: relative; }
-.glide { position: absolute; left: -16px; top: 0; width: 6px; height: 6px; margin-top: -3px; border-radius: 50%; background: var(--text); opacity: 0; transform: translateY(var(--gy)); transition: transform 0.36s var(--ease-glide), opacity 0.2s; }
+.glide { position: absolute; left: -16px; top: 0; width: 6px; height: 6px; margin-top: -3px; border-radius: 50%; background: var(--text); opacity: 0; transform: translateY(var(--gy)); }
+.glide.anim { transition: transform 0.36s var(--ease-glide), opacity 0.2s; }
 .glide.show { opacity: 1; }
 nav a { font-family: var(--font-serif); font-size: 17px; color: var(--muted); padding: 5px 0; position: relative; transition: color 0.15s; }
 nav a:hover { color: var(--text); text-decoration: none; }
@@ -145,7 +148,7 @@ nav a.on { color: var(--text); }
 
 @media (max-width: 860px) {
   .shell { grid-template-columns: 1fr; }
-  .sidebar { position: sticky; z-index: 20; height: auto; flex-direction: row; align-items: center; gap: 16px; padding: 10px 16px; border-right: none; border-bottom: 1px solid var(--border); overflow-x: auto; }
+  .sidebar { position: sticky; z-index: 20; height: auto; flex-direction: row; align-items: center; gap: 16px; padding: 10px 16px; border-right: none; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
   .brand { font-size: 20px; }
   .tagline, .status { display: none; }
   nav { flex-direction: row; margin: 0; gap: 14px; }

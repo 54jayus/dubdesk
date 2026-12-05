@@ -30,6 +30,7 @@ async function submit() {
     <form class="card login" @submit.prevent="submit">
       <h1>DubDesk</h1>
       <p class="muted">AI 配音工作台</p>
+      <hr />
       <label class="field">
         访问口令
         <input v-model="token" type="password" autocomplete="current-password" autofocus />
@@ -42,7 +43,7 @@ async function submit() {
 
 <style scoped>
 .wrap { min-height: 100vh; display: grid; place-items: center; }
-.login { width: 340px; padding: 28px; display: flex; flex-direction: column; gap: 14px; }
+.login { width: 360px; max-width: calc(100vw - 32px); padding: 36px 32px 32px; display: flex; flex-direction: column; gap: 14px; }
 .login p { margin: -8px 0 4px; }
 .login .btn { justify-content: center; }
 </style>

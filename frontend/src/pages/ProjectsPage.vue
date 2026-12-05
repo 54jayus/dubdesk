@@ -1,20 +1,40 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { api, errorMessage, type ProjectSummary, type Voice } from '../api/client'
+import { api, errorMessage, type McpSettings, type ProjectSummary, type Voice } from '../api/client'
+import { confirmDialog, toast } from '../ui'
 
 const router = useRouter()
 const projects = ref<ProjectSummary[]>([])
 const voices = ref<Voice[]>([])
+const mcp = ref<McpSettings | null>(null)
+const loaded = ref(false)
 const error = ref('')
 const title = ref('')
 const creating = ref(false)
+const search = ref('')
+
+const filtered = computed(() => {
+  const q = search.value.trim().toLowerCase()
+  return q ? projects.value.filter((p) => p.title.toLowerCase().includes(q)) : projects.value
+})
+
+// 新手引导：三步各自是否完成
+const steps = computed(() => [
+  { done: voices.value.some((v) => v.references.length), title: '建一个音色', text: '上传说话人 8–15 秒的参考录音并填写逐字稿。', to: '/voices', action: '去上传' },
+  { done: projects.value.length > 0, title: '新建文稿', text: '粘贴文稿，一键预处理成带语气、停顿的片段。', to: '', action: '' },
+  { done: !!mcp.value?.recent_calls.length, title: '接入 AI 助手（可选）', text: '在 Claude、Codex、opencode 的对话里直接处理文稿。', to: '/settings?tab=ai', action: '去配置' },
+])
+const showGuide = computed(() => loaded.value && steps.value.some((s, i) => !s.done && i < 2))
 
 async function load() {
   try {
     ;[projects.value, voices.value] = await Promise.all([api.projects.list(), api.voices.list()])
+    mcp.value = await api.settings.mcp().catch(() => null)
   } catch (e) {
     error.value = errorMessage(e)
+  } finally {
+    loaded.value = true
   }
 }
 
@@ -33,62 +53,128 @@ async function create() {
     })
     router.push({ name: 'project', params: { id: p.id } })
   } catch (e) {
-    error.value = errorMessage(e)
+    toast(errorMessage(e), 'error')
   } finally {
     creating.value = false
   }
 }
 
 async function remove(p: ProjectSummary) {
-  if (!confirm(`删除文稿「${p.title}」及其全部音频？此操作不可撤销。`)) return
+  const ok = await confirmDialog({ title: `删除「${p.title}」？`, message: '文稿、片段和全部生成的音频都会删除，无法撤销。', confirmText: '删除', danger: true })
+  if (!ok) return
   try {
     await api.projects.remove(p.id)
+    toast('已删除')
     await load()
   } catch (e) {
-    error.value = errorMessage(e)
+    toast(errorMessage(e), 'error')
   }
 }
 
-const voiceName = (id: number | null) => voices.value.find((v) => v.id === id)?.name ?? '未选择'
-const fmt = (s: string) => new Date(s).toLocaleString('zh-CN', { hour12: false })
+const voiceName = (id: number | null) => voices.value.find((v) => v.id === id)?.name ?? '未选择音色'
+function fmt(s: string) {
+  const d = new Date(s)
+  const days = Math.floor((Date.now() - d.getTime()) / 86400000)
+  if (days < 1) return d.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' })
+  if (days < 7) return `${days} 天前`
+  return d.toLocaleDateString('zh-CN')
+}
+const pct = (p: ProjectSummary) => (p.segment_count ? Math.round(((p.done_count ?? 0) / p.segment_count) * 100) : 0)
 
 onMounted(load)
 </script>
 
 <template>
-  <div class="page stack">
-    <div class="row">
-      <h1>文稿</h1>
-      <div class="spacer" />
-      <form class="row" @submit.prevent="create">
-        <input v-model="title" placeholder="新文稿标题，例如：产品介绍 第1集" style="width: 320px" />
-        <button class="btn primary" :disabled="creating || !title.trim()">新建文稿</button>
-      </form>
-    </div>
-    <div v-if="error" class="error">{{ error }}</div>
-    <div v-if="!voices.length" class="warn">还没有音色。先到「音色」页面上传说话人的参考录音，再生成语音。</div>
+  <div class="page">
+    <header class="page-head">
+      <div>
+        <h1>文稿</h1>
+        <p class="lead">每篇文稿分成若干片段，逐段合成、质检，最后导出整段音频。</p>
+      </div>
+    </header>
 
-    <div class="card">
-      <table>
-        <thead>
-          <tr><th>标题</th><th>音色</th><th>进度</th><th>更新时间</th><th></th></tr>
-        </thead>
-        <tbody>
-          <tr v-for="p in projects" :key="p.id">
-            <td><router-link :to="{ name: 'project', params: { id: p.id } }">{{ p.title }}</router-link></td>
-            <td>{{ voiceName(p.voice_id ?? null) }}</td>
-            <td>
-              <span v-if="!p.segment_count" class="muted">未分段</span>
-              <span v-else>{{ p.done_count }} / {{ p.segment_count }} 段</span>
-            </td>
-            <td class="muted">{{ fmt(p.updated_at) }}</td>
-            <td style="text-align: right"><button class="btn small danger" @click="remove(p)">删除</button></td>
-          </tr>
-          <tr v-if="!projects.length">
-            <td colspan="5" class="muted" style="text-align: center; padding: 32px">还没有文稿，在右上角输入标题新建一个。</td>
-          </tr>
-        </tbody>
-      </table>
+    <form class="create" @submit.prevent="create">
+      <input v-model="title" placeholder="新文稿标题，例如：产品介绍 第 1 集" aria-label="新文稿标题" />
+      <button class="btn primary" :disabled="creating || !title.trim()">{{ creating ? '创建中…' : '新建文稿' }}</button>
+    </form>
+
+    <div v-if="error" class="error">{{ error }}</div>
+
+    <section v-if="showGuide" class="guide">
+      <div class="eyebrow">开始使用</div>
+      <ol>
+        <li v-for="(s, i) in steps" :key="i" :class="{ done: s.done }">
+          <span class="num">{{ s.done ? '✓' : i + 1 }}</span>
+          <div>
+            <div class="st-title">{{ s.title }}</div>
+            <div class="muted small">{{ s.text }}</div>
+            <router-link v-if="s.to && !s.done" :to="s.to" class="small">{{ s.action }} →</router-link>
+          </div>
+        </li>
+      </ol>
+    </section>
+
+    <div v-if="!loaded" class="list">
+      <div v-for="i in 3" :key="i" class="skeleton" style="height: 64px; margin-bottom: 8px" />
+    </div>
+    <template v-else-if="projects.length">
+      <div class="list-head row">
+        <span class="muted small">{{ projects.length }} 篇</span>
+        <div class="spacer" />
+        <input v-if="projects.length > 6" v-model="search" class="search" placeholder="搜索标题" aria-label="搜索文稿" />
+      </div>
+      <ul class="list">
+        <li v-for="p in filtered" :key="p.id">
+          <router-link :to="{ name: 'project', params: { id: p.id } }" class="item">
+            <div class="main">
+              <div class="t">{{ p.title }}</div>
+              <div class="faint small">{{ voiceName(p.voice_id ?? null) }} · {{ fmt(p.updated_at) }}</div>
+            </div>
+            <div class="prog">
+              <template v-if="p.segment_count">
+                <span class="small muted">{{ p.done_count }} / {{ p.segment_count }} 段</span>
+                <div class="progress"><div :style="{ width: pct(p) + '%' }" /></div>
+              </template>
+              <span v-else class="small faint">未分段</span>
+            </div>
+          </router-link>
+          <button class="btn small ghost danger del" :aria-label="`删除 ${p.title}`" @click="remove(p)">删除</button>
+        </li>
+        <li v-if="!filtered.length" class="empty small">没有匹配的文稿</li>
+      </ul>
+    </template>
+    <div v-else-if="!showGuide" class="empty">
+      <h2>还没有文稿</h2>
+      <p>在上方输入标题，新建第一篇。</p>
     </div>
   </div>
 </template>
+
+<style scoped>
+.create { display: flex; gap: 10px; margin: 28px 0 32px; max-width: 620px; }
+.create input { flex: 1; padding: 10px 14px; font-size: 15px; }
+.guide { border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); padding: 20px 0 24px; margin-bottom: 32px; }
+.guide ol { list-style: none; padding: 0; margin: 14px 0 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 24px; }
+.guide li { display: flex; gap: 12px; }
+.guide li.done { opacity: 0.55; }
+.num { flex: none; width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--border-strong); display: grid; place-items: center; font-family: var(--font-serif); font-size: 14px; }
+.guide li.done .num { background: var(--ink); color: var(--ink-contrast); border-color: var(--ink); }
+.st-title { font-family: var(--font-serif); font-size: 16px; margin-bottom: 2px; }
+.list-head { margin-bottom: 6px; }
+.search { width: 200px; padding: 5px 10px; }
+.list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--border); }
+.list li { position: relative; border-bottom: 1px solid var(--border); }
+.item { display: flex; align-items: center; gap: 24px; padding: 16px 80px 16px 4px; color: var(--text); transition: background 0.15s, padding 0.25s var(--ease-out); }
+.item:hover { text-decoration: none; background: var(--surface-2); padding-left: 14px; }
+.main { flex: 1; min-width: 0; }
+.t { font-family: var(--font-serif); font-size: 18px; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prog { width: 160px; display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
+.prog .progress { width: 100%; }
+.del { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); opacity: 0; transition: opacity 0.15s; }
+.list li:hover .del, .del:focus-visible { opacity: 1; }
+@media (max-width: 760px) {
+  .item { flex-direction: column; align-items: flex-start; gap: 8px; padding-right: 64px; }
+  .prog { width: 100%; align-items: flex-start; }
+  .del { opacity: 1; }
+}
+</style>

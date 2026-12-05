@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { api, errorMessage, QC_LABELS, STATUS_LABELS, STYLE_LABELS, type Segment, type SegmentAudio, type SegmentPatch, type Style } from '../api/client'
+import { api, errorMessage, QC_LABELS, STATUS_LABELS, STYLE_LABELS, type RiskHint, type Segment, type SegmentAudio, type SegmentPatch, type Style } from '../api/client'
+import { pinyinMarks, toast } from '../ui'
 
 const props = defineProps<{ segment: Segment; locked: boolean; pinyinSupported: boolean }>()
 const emit = defineEmits<{ updated: [Segment]; regenerate: [Segment]; error: [string] }>()
@@ -40,7 +41,7 @@ const pieces = computed<Piece[]>(() => {
   const marks = Array.from(text, () => ({ cls: new Set<string>(), notes: [] as string[] }))
   for (const h of props.segment.hints ?? []) {
     for (let i = h.start; i < h.end && i < text.length; i++) {
-      marks[i].cls.add(`hint-${h.kind}`)
+      marks[i].cls.add(`marker hint-${h.kind}`)
       marks[i].notes.push(h.note)
     }
   }
@@ -51,14 +52,14 @@ const pieces = computed<Piece[]>(() => {
       continue
     }
     for (let i = d.start; i < d.end && i < text.length; i++) {
-      marks[i].cls.add('diff')
+      marks[i].cls.add('marker diff')
       marks[i].notes.push(d.type === 'changed' ? `听到「${d.heard}」` : DIFF_NOTES[d.type])
     }
   }
   const out: Piece[] = []
   for (let i = 0; i <= text.length; i++) {
     const extra = extras.get(i)
-    if (extra) out.push({ text: `+${extra}`, cls: 'diff extra', title: `多读了「${extra}」` })
+    if (extra) out.push({ text: `+${extra}`, cls: 'marker diff extra', title: `多读了「${extra}」` })
     if (i === text.length) break
     const cls = [...marks[i].cls].sort().join(' ')
     const title = [...new Set(marks[i].notes)].join('\n')
@@ -71,14 +72,32 @@ const pieces = computed<Piece[]>(() => {
 
 const showSpoken = computed(() => spokenDiffers.value || (props.segment.hints?.length ?? 0) > 0 || diffs.value.length > 0)
 
+/** 带建议读音的提示（多音字），逐条列出并提供一键锁定 */
+const readingHints = computed(() => (props.segment.hints ?? []).filter((h) => h.locks?.length))
+const lockedPinyin = (word: string) => props.segment.pronunciations.find((p) => p.word === word)?.pinyin ?? null
+
+function hintTitle(h: RiskHint) {
+  const opts = (h.locks ?? []).map((l) => pinyinMarks(l.pinyin.split(' ')[l.word.indexOf(h.text)] ?? l.pinyin))
+  return opts.length === 1 ? `「${h.text}」这里应读 ${opts[0]}` : `「${h.text}」可能读 ${opts.join(' 或 ')}`
+}
+
+function lock(word: string, pinyin: string) {
+  const rest = props.segment.pronunciations.filter((p) => p.word !== word)
+  patch({ pronunciations: [...rest, { word, pinyin }] }).then((ok) => {
+    if (ok) toast(props.pinyinSupported ? `已锁定「${word}」读 ${pinyinMarks(pinyin)}，重新生成后生效` : `已标记「${word}」读 ${pinyinMarks(pinyin)}（当前引擎不支持读音控制）`)
+  })
+}
+
 const allWarnings = computed(() => [...props.segment.warnings, ...(props.segment.current_audio?.warnings ?? [])])
 
-async function patch(body: SegmentPatch) {
+async function patch(body: SegmentPatch): Promise<boolean> {
   saving.value = true
   try {
     emit('updated', await api.segments.update(props.segment.id, body))
+    return true
   } catch (e) {
     emit('error', errorMessage(e))
+    return false
   } finally {
     saving.value = false
   }
@@ -165,6 +184,18 @@ const fmtTime = (s: string) => new Date(s).toLocaleTimeString('zh-CN', { hour12:
     <div v-if="showSpoken" class="spoken small">
       <span class="muted">朗读文本：</span><span v-for="(p, i) in pieces" :key="i" :class="p.cls" :title="p.title">{{ p.text }}</span>
     </div>
+    <ul v-if="readingHints.length" class="hints">
+      <li v-for="h in readingHints" :key="h.start" class="row small">
+        <span class="hint-text">{{ hintTitle(h) }}</span>
+        <span class="faint">听一下模型读得对不对，读错了就锁定：</span>
+        <template v-for="l in h.locks" :key="l.word + l.pinyin">
+          <span v-if="lockedPinyin(l.word) === l.pinyin" class="chip">✓ 已锁定 {{ l.word }} {{ pinyinMarks(l.pinyin) }}</span>
+          <button v-else class="btn small" :disabled="locked" :title="pinyinSupported ? '只影响这一段，重新生成后生效' : '当前引擎不支持读音控制，只作校对标记'" @click="lock(l.word, l.pinyin)">
+            锁定 {{ l.word }} {{ pinyinMarks(l.pinyin) }}
+          </button>
+        </template>
+      </li>
+    </ul>
     <div v-if="segment.qc_state === 'review' || segment.qc_state === 'confirmed'" class="qc row small">
       <span class="muted">识别结果：</span><span>{{ asr?.text || '（未识别）' }}</span>
       <span v-if="segment.current_audio?.qc?.audio_ok === false" class="muted">（音频指标异常，未做识别）</span>
@@ -176,7 +207,7 @@ const fmtTime = (s: string) => new Date(s).toLocaleTimeString('zh-CN', { hour12:
     <div class="row small prons">
       <span class="muted">读音：</span>
       <span v-for="p in segment.pronunciations" :key="p.word" class="chip">
-        {{ p.word }} {{ p.pinyin }}
+        {{ p.word }} <span class="muted">{{ pinyinMarks(p.pinyin) }}</span>
         <button v-if="!locked" title="移除" @click="removePron(p.word)">×</button>
       </span>
       <span v-if="segment.pronunciations.length && !pinyinSupported" class="muted">（当前引擎不支持读音控制，仅作校对提示）</span>
@@ -213,19 +244,25 @@ const fmtTime = (s: string) => new Date(s).toLocaleTimeString('zh-CN', { hour12:
 </template>
 
 <style scoped>
-.seg { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; transition: opacity 0.2s; }
+.seg { padding: 16px 20px; display: flex; flex-direction: column; gap: 10px; transition: opacity 0.2s, border-color 0.2s; }
+.seg:hover { border-color: var(--border-strong); }
+.seg textarea { border-color: transparent; background: var(--surface-2); font-size: 15px; }
+.seg textarea:hover { border-color: var(--border); }
+.seg textarea:focus { background: var(--surface); }
 .seg.saving { opacity: 0.7; }
-.idx { font-weight: 600; min-width: 24px; color: var(--muted); }
+.idx { font-family: var(--font-serif); font-size: 18px; min-width: 28px; color: var(--faint); }
 .inline { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: var(--muted); }
 .inline input { width: 72px; padding: 2px 6px; }
 select { padding: 2px 6px; }
-.spoken { background: var(--surface-2); border-radius: 6px; padding: 4px 8px; }
+.spoken { padding: 2px 0; line-height: 1.9; font-size: 13.5px; }
 .prons { gap: 6px; }
 .versions { border-top: 1px dashed var(--border); padding-top: 8px; display: flex; flex-direction: column; gap: 6px; }
 .version.current { font-weight: 500; }
-.hint-polyphone, .hint-dictionary { text-decoration: underline dotted var(--warn); text-underline-offset: 3px; cursor: help; }
-.hint-letters { text-decoration: underline dotted var(--accent); text-underline-offset: 3px; cursor: help; }
-.diff { background: var(--danger-soft); color: var(--danger); border-radius: 3px; cursor: help; }
+.hint-polyphone, .hint-dictionary { --marker: var(--hl-warn); cursor: help; }
+.hint-letters { --marker: var(--hl-info); cursor: help; }
+.diff { --marker: var(--hl-danger); color: var(--danger); cursor: help; }
+.hints { list-style: none; margin: 0; padding: 10px 12px; background: var(--warn-soft); border-radius: var(--radius-s); display: flex; flex-direction: column; gap: 6px; }
+.hints .hint-text { color: var(--warn); font-weight: 500; }
 .diff.extra { font-size: 12px; padding: 0 2px; margin: 0 1px; }
 .qc { gap: 6px; }
 </style>

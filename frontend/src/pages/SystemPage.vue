@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api, errorMessage, type Backup, type SystemStatus } from '../api/client'
+import { confirmDialog, toast } from '../ui'
 
 const status = ref<SystemStatus | null>(null)
 const backups = ref<Backup[]>([])
@@ -24,6 +25,7 @@ async function createBackup() {
   error.value = ''
   try {
     await api.system.createBackup(includeAudio.value)
+    toast('备份完成')
     await load()
   } catch (e) {
     error.value = errorMessage(e)
@@ -33,7 +35,7 @@ async function createBackup() {
 }
 
 async function removeBackup(b: Backup) {
-  if (!confirm(`删除备份「${b.name}」？删除后无法找回。`)) return
+  if (!(await confirmDialog({ title: '删除这个备份？', message: `${b.name}\n删除后无法找回。`, confirmText: '删除', danger: true }))) return
   try {
     await api.system.deleteBackup(b.name)
     await load()
@@ -56,7 +58,12 @@ onBeforeUnmount(() => clearInterval(timer))
 
 <template>
   <div class="page stack">
-    <h1>系统</h1>
+    <header class="page-head">
+      <div>
+        <h1>系统</h1>
+        <p class="lead">显卡、模型、队列和备份的运行状态。自动备份等选项在 <router-link :to="{ name: 'settings', query: { tab: 'backup' } }">设置</router-link> 里修改。</p>
+      </div>
+    </header>
     <div v-if="error" class="error">{{ error }} <button class="btn small link" @click="error = ''">关闭</button></div>
 
     <template v-if="status">
@@ -166,10 +173,10 @@ onBeforeUnmount(() => clearInterval(timer))
 
 <style scoped>
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
-.stat { padding: 12px 16px; display: flex; flex-direction: column; gap: 6px; }
+.stat { padding: 16px 20px; display: flex; flex-direction: column; gap: 6px; }
 .stack-s { display: flex; flex-direction: column; gap: 4px; }
 .meter { height: 6px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
-.meter > div { height: 100%; background: var(--accent); }
+.meter > div { height: 100%; background: var(--ink); }
 .path { word-break: break-all; }
 .log { align-items: baseline; gap: 8px; }
 .msg { flex: 1; word-break: break-all; }

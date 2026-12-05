@@ -461,10 +461,10 @@ onBeforeUnmount(() => clearInterval(timer))
 </template>
 
 <style scoped>
-.tabs { position: relative; display: flex; gap: 28px; border-bottom: 1px solid var(--border); margin: 28px 0 28px; overflow-x: auto; }
+.tabs { position: relative; display: flex; gap: 28px; box-shadow: inset 0 -1px 0 var(--border); margin: 28px 0 28px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .tabs button { border: none; background: none; padding: 10px 0 12px; cursor: pointer; color: var(--muted); font-size: 14.5px; white-space: nowrap; transition: color 0.15s; }
 .tabs button:hover, .tabs button.on { color: var(--text); }
-.tabs .line { position: absolute; left: 0; bottom: -1px; height: 2px; background: var(--text); transition: transform 0.36s var(--ease-glide), width 0.36s var(--ease-glide); }
+.tabs .line { position: absolute; left: 0; bottom: 0; height: 2px; background: var(--text); transition: transform 0.36s var(--ease-glide), width 0.36s var(--ease-glide); }
 .panel { display: flex; flex-direction: column; gap: 20px; animation: rise 0.32s var(--ease-out); }
 @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
 .intro p { margin: 6px 0 0; max-width: 720px; }

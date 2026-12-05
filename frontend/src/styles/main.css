@@ -28,6 +28,9 @@
   --ok: #2e6b33;
   --ok-soft: #e7f1e7;
   --focus: 0 0 0 3px rgba(47, 93, 80, 0.22);
+  --hl-warn: #f7dd94;
+  --hl-danger: #f6c4bd;
+  --hl-info: #cfe3da;
 
   --radius: 10px;
   --radius-s: 6px;
@@ -68,6 +71,9 @@
   --ok: #92c995;
   --ok-soft: #1f2f20;
   --focus: 0 0 0 3px rgba(140, 196, 177, 0.25);
+  --hl-warn: #6a5320;
+  --hl-danger: #6b2f2a;
+  --hl-info: #2c4a40;
   --shadow: none;
   --shadow-pop: 0 12px 40px rgba(0, 0, 0, 0.5);
   color-scheme: dark;
@@ -198,7 +204,7 @@ label.check { display: inline-flex; align-items: center; gap: 8px; cursor: point
 
 /* 荧光笔：标记从左到右划出来（借鉴 georges.cn 的 splash 效果），用于需要留意的字 */
 .marker {
-  background-image: linear-gradient(transparent 58%, var(--marker, var(--warn-soft)) 58%, var(--marker, var(--warn-soft)) 92%, transparent 92%);
+  background-image: linear-gradient(transparent 58%, var(--marker, var(--hl-warn)) 58%, var(--marker, var(--hl-warn)) 92%, transparent 92%);
   background-repeat: no-repeat; background-size: 100% 100%;
   animation: marker-in 0.6s var(--ease-out) both;
 }

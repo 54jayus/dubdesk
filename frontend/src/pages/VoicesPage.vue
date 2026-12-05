@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
 import { api, errorMessage, STYLE_LABELS, type Style, type Voice, type VoiceReference } from '../api/client'
+import { confirmDialog, toast } from '../ui'
 
 const voices = ref<Voice[]>([])
 const error = ref('')
@@ -42,7 +43,7 @@ async function saveVoice(v: Voice, field: 'name' | 'description' | 'consent_note
 }
 
 async function removeVoice(v: Voice) {
-  if (!confirm(`删除音色「${v.name}」及其全部参考录音？此操作不可撤销。`)) return
+  if (!(await confirmDialog({ title: `删除音色「${v.name}」？`, message: '全部参考录音都会删除，无法撤销。使用这个音色的文稿需要重新选择音色。', confirmText: '删除', danger: true }))) return
   try {
     await api.voices.remove(v.id)
     await load()
@@ -62,6 +63,7 @@ async function upload(v: Voice) {
   error.value = ''
   try {
     await api.voices.upload(v.id, fd)
+    toast('参考录音已上传')
     st.file = null
     st.transcript = ''
     await load()
@@ -82,7 +84,7 @@ async function patchRef(v: Voice, r: VoiceReference, body: { transcript?: string
 }
 
 async function removeRef(v: Voice, r: VoiceReference) {
-  if (!confirm('删除这段参考录音？')) return
+  if (!(await confirmDialog({ title: '删除这段参考录音？', confirmText: '删除', danger: true }))) return
   try {
     await api.voices.removeRef(v.id, r.id)
     await load()
@@ -96,10 +98,14 @@ onMounted(load)
 
 <template>
   <div class="page stack">
-    <h1>音色</h1>
-    <div class="muted">
-      每个音色由若干段参考录音组成。建议每段 8–15 秒、安静环境、无背景音乐，并填写逐字稿；按语气分别录制（讲解、强调、提问、总结），生成时会按片段语气自动选用对应的参考录音。
-    </div>
+    <header class="page-head">
+      <div>
+        <h1>音色</h1>
+        <p class="lead">
+          每个音色由若干段参考录音组成。建议每段 8–15 秒、安静环境、无背景音乐，并填写逐字稿；按语气分别录制（讲解、强调、提问、总结），生成时会按片段语气自动选用对应的参考录音。
+        </p>
+      </div>
+    </header>
     <div v-if="error" class="error">{{ error }} <button class="btn small link" @click="error = ''">关闭</button></div>
 
     <form class="card new row" @submit.prevent="create">
@@ -108,6 +114,10 @@ onMounted(load)
       <button class="btn primary" :disabled="!form.name.trim()">新建音色</button>
     </form>
 
+    <div v-if="!voices.length" class="empty">
+      <h2>还没有音色</h2>
+      <p>在上面填写名称和授权说明，新建第一个音色，再上传参考录音。</p>
+    </div>
     <div v-for="v in voices" :key="v.id" class="card voice stack">
       <div class="row">
         <input class="vname" :value="v.name" @change="saveVoice(v, 'name', ($event.target as HTMLInputElement).value)" />
@@ -160,9 +170,9 @@ onMounted(load)
 </template>
 
 <style scoped>
-.new { padding: 14px 16px; align-items: flex-end; gap: 12px; }
-.voice { padding: 16px; }
-.vname { font-size: 16px; font-weight: 600; border-color: transparent; background: transparent; }
+.new { padding: 16px 20px; align-items: flex-end; gap: 12px; }
+.voice { padding: 20px 24px; }
+.vname { font-family: var(--font-serif); font-size: 20px; border-color: transparent; background: transparent; }
 .vname:hover { border-color: var(--border); }
 .upload { border-top: 1px dashed var(--border); padding-top: 12px; }
 </style>

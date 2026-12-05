@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
 import { api, errorMessage, type DictEntry, type DictEntryIn, type DictEntryPatch, type EntryKind } from '../api/client'
+import { confirmDialog, confirmEx, toast } from '../ui'
 
 const entries = ref<DictEntry[]>([])
 const search = ref('')
@@ -21,6 +22,7 @@ async function create() {
   error.value = ''
   try {
     await api.dictionary.create({ ...form, enabled: true, priority: 0 })
+    toast(`已添加「${form.word}」`)
     form.word = form.pinyin = form.reading = form.note = ''
     await load()
   } catch (e) {
@@ -39,7 +41,7 @@ async function patch(entry: DictEntry, body: DictEntryPatch) {
 }
 
 async function remove(entry: DictEntry) {
-  if (!confirm(`删除词条「${entry.word}」？`)) return
+  if (!(await confirmDialog({ title: `删除词条「${entry.word}」？`, confirmText: '删除', danger: true }))) return
   try {
     await api.dictionary.remove(entry.id)
     await load()
@@ -55,7 +57,8 @@ async function importFile(e: Event) {
   if (!file) return
   try {
     const items = JSON.parse(await file.text()) as DictEntryIn[]
-    const overwrite = confirm('遇到已存在的词条时是否覆盖？\n确定 = 覆盖，取消 = 跳过')
+    const { ok, checked: overwrite } = await confirmEx({ title: `导入 ${items.length} 条词条？`, message: file.name, confirmText: '导入', checkbox: '覆盖已存在的同名词条（不勾选则跳过）' })
+    if (!ok) return
     const res = await api.dictionary.import(items, overwrite)
     info.value = `导入 ${res.imported} 条` + (res.errors.length ? `，${res.errors.length} 条有误：${res.errors.slice(0, 5).join('；')}` : '')
     await load()
@@ -69,20 +72,24 @@ onMounted(load)
 
 <template>
   <div class="page stack">
-    <div class="row">
-      <h1>发音词典</h1>
+    <header class="page-head">
+      <div>
+        <h1>发音词典</h1>
+        <p class="lead">对所有文稿生效的读音规则。多音字大多由模型按上下文读对，片段里有提示时先试听；只有反复出现、又总被读错的词才需要加进来。</p>
+      </div>
       <div class="spacer" />
-      <input v-model="search" placeholder="搜索词语、读法或备注" @keyup.enter="load" />
-      <button class="btn" @click="load">搜索</button>
-      <label class="btn">导入 JSON<input type="file" accept=".json" hidden @change="importFile" /></label>
-      <button class="btn" @click="api.dictionary.export()">导出 JSON</button>
-    </div>
-    <div class="muted">
+      <div class="row">
+        <label class="btn">导入 JSON<input type="file" accept=".json" hidden @change="importFile" /></label>
+        <button class="btn" @click="api.dictionary.export()">导出 JSON</button>
+      </div>
+    </header>
+    <details class="muted small help">
+      <summary>两种词条怎么填</summary>
       词典按「词」匹配，优先级高于规则和 LLM。有两种词条：
       <b>多音字拼音</b>：只为模型读错的多音字词添加，生成时只给词里的多音字加标注，单音字和「一」「不」保留原字。读音写带声调数字的拼音，音节用空格分隔，例如「重根」写作 <code>chong2 gen1</code>，ü 可写作 v。
       <b>读法替换</b>：在规范化之前把整词换成要读的文字，用于术语、缩写、英文词，例如 <code>HOLD</code> → <code>hold</code>（按单词读，而不是逐字母读）、<code>Modbus</code> → <code>mod bus</code>。
       添加前请查证标准读法（词典、国家标准、术语规范），并在备注里写明出处，不要只凭录音。
-    </div>
+    </details>
     <div v-if="error" class="error">{{ error }}</div>
     <div v-if="info" class="warn">{{ info }}</div>
 
@@ -99,6 +106,10 @@ onMounted(load)
       <button class="btn primary" :disabled="!form.word || !(form.kind === 'pinyin' ? form.pinyin : form.reading)">添加</button>
     </form>
 
+    <div class="row">
+      <input v-model="search" placeholder="搜索词语、读法或备注" style="width: 260px" @keyup.enter="load" />
+      <button class="btn" @click="load">搜索</button>
+    </div>
     <div class="card">
       <table>
         <thead><tr><th>词语</th><th>类型</th><th>读音 / 读作</th><th>分类</th><th>备注</th><th>启用</th><th></th></tr></thead>
@@ -115,7 +126,7 @@ onMounted(load)
             <td><input type="checkbox" :checked="e.enabled" @change="patch(e, { enabled: ($event.target as HTMLInputElement).checked })" /></td>
             <td style="text-align: right"><button class="btn small danger" @click="remove(e)">删除</button></td>
           </tr>
-          <tr v-if="!entries.length"><td colspan="7" class="muted">没有词条</td></tr>
+          <tr v-if="!entries.length"><td colspan="7" class="empty small">{{ search ? '没有匹配的词条' : '词典是空的。生成时片段里出现多音字提示、试听确实读错了，再把词加进来。' }}</td></tr>
         </tbody>
       </table>
     </div>
@@ -123,7 +134,9 @@ onMounted(load)
 </template>
 
 <style scoped>
-.add { padding: 12px 16px; }
+.add { padding: 14px 20px; }
+.help summary { cursor: pointer; }
+.help { max-width: 760px; }
 tr.disabled td { opacity: 0.5; }
 code { background: var(--surface-2); padding: 0 4px; border-radius: 4px; }
 </style>
