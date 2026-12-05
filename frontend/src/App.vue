@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, type Health, type SystemStatus } from './api/client'
+import UiLayer from './components/UiLayer.vue'
 import { resetAuthCheck } from './router'
+import { theme, type Theme } from './ui'
 
 const route = useRoute()
 const router = useRouter()
@@ -13,6 +15,33 @@ const status = ref<SystemStatus | null>(null)
 const errorCount = computed(() => status.value?.alerts.filter((a) => a.level === 'error').length ?? 0)
 const alertCount = computed(() => status.value?.alerts.length ?? 0)
 const defaultEngine = computed(() => status.value?.engines.find((e) => e.is_default) ?? null)
+const bare = computed(() => route.name === 'login')
+
+const NAV = [
+  { to: '/projects', label: '文稿', match: ['projects', 'project'] },
+  { to: '/voices', label: '音色', match: ['voices'] },
+  { to: '/dictionary', label: '发音词典', match: ['dictionary'] },
+  { to: '/settings', label: '设置', match: ['settings'] },
+  { to: '/system', label: '系统', match: ['system'] },
+]
+const active = (m: string[]) => m.includes(String(route.name))
+
+// 当前页指示点在导航项之间滑动
+const navEl = ref<HTMLElement | null>(null)
+const glide = ref({ x: 0, y: 0, show: false })
+async function moveGlide() {
+  await nextTick()
+  const a = navEl.value?.querySelector<HTMLElement>('a.on')
+  glide.value = a ? { x: a.offsetLeft, y: a.offsetTop + a.offsetHeight / 2, show: true } : { ...glide.value, show: false }
+}
+watch(() => route.name, moveGlide)
+window.addEventListener('resize', moveGlide)
+
+const THEMES: { id: Theme; label: string }[] = [
+  { id: 'system', label: '跟随系统' },
+  { id: 'light', label: '浅色' },
+  { id: 'dark', label: '深色' },
+]
 
 async function loadHealth() {
   try {
@@ -22,7 +51,7 @@ async function loadHealth() {
     offline.value = true
     return
   }
-  if (route.name === 'login') return
+  if (bare.value) return
   try {
     status.value = await api.system.status()
   } catch {
@@ -36,53 +65,92 @@ async function logout() {
   router.push({ name: 'login' })
 }
 
-// 换页面时刷新一次，例如在「系统」页备份后，顶栏提醒立即更新
+// 换页面时刷新一次，例如在「系统」页备份后，侧栏提醒立即更新
 watch(() => route.fullPath, loadHealth)
 
 onMounted(() => {
   loadHealth()
+  moveGlide()
   setInterval(loadHealth, 30_000)
 })
 </script>
 
 <template>
-  <header v-if="route.name !== 'login'" class="topbar">
-    <div class="topbar-inner">
+  <a href="#main" class="sr-only">跳到正文</a>
+  <div v-if="!bare" class="shell">
+    <aside class="sidebar">
       <router-link to="/projects" class="brand">DubDesk</router-link>
-      <nav>
-        <router-link to="/projects">文稿</router-link>
-        <router-link to="/voices">音色</router-link>
-        <router-link to="/dictionary">发音词典</router-link>
-        <router-link to="/system">系统</router-link>
+      <div class="tagline">AI 配音工作台</div>
+      <nav ref="navEl" aria-label="主导航">
+        <span class="glide" :class="{ show: glide.show }" :style="{ '--gx': glide.x + 'px', '--gy': glide.y + 'px' }" aria-hidden="true" />
+        <router-link v-for="n in NAV" :key="n.to" :to="n.to" :class="{ on: active(n.match) }">{{ n.label }}</router-link>
       </nav>
-      <div class="spacer" />
-      <div class="status small">
-        <span v-if="offline" class="badge failed">服务端未连接</span>
-        <template v-else-if="health">
-          <span class="badge" :class="health.llm_configured ? 'done' : ''">LLM {{ health.llm_configured ? '已配置' : '未配置' }}</span>
-          <span class="badge" :class="defaultEngine?.loaded ? 'done' : ''"
-            :title="defaultEngine?.loaded ? '模型已在显存中' : '模型未加载：下次生成时自动加载，需要等 1–4 分钟'">
-            引擎 {{ health.default_engine }}{{ defaultEngine ? (defaultEngine.loaded ? ' · 已加载' : ' · 未加载') : '' }}
-          </span>
-          <router-link v-if="alertCount" to="/system" class="badge" :class="errorCount ? 'failed' : 'warning'"
-            :title="status!.alerts.map((a) => a.message).join('；')">
-            {{ alertCount }} 条提醒
-          </router-link>
-          <span v-if="!health.ffmpeg" class="badge failed">缺少 ffmpeg</span>
-        </template>
+
+      <div class="foot">
+        <div class="status small">
+          <div v-if="offline" class="st bad">服务端未连接</div>
+          <template v-else-if="health">
+            <div class="st" :class="defaultEngine?.loaded ? 'good' : ''"
+              :title="defaultEngine?.loaded ? '模型已在显存中' : '模型未加载：下次生成时自动加载，需要等 1–4 分钟'">
+              {{ defaultEngine?.name ?? health.default_engine }} · {{ defaultEngine?.loaded ? '已加载' : '未加载' }}
+            </div>
+            <router-link v-if="alertCount" to="/system" class="st" :class="errorCount ? 'bad' : 'warnish'"
+              :title="status!.alerts.map((a) => a.message).join('；')">{{ alertCount }} 条提醒</router-link>
+            <div v-if="!health.ffmpeg" class="st bad">缺少 ffmpeg</div>
+          </template>
+        </div>
+        <div class="row tools">
+          <select v-model="theme" class="theme" aria-label="外观">
+            <option v-for="t in THEMES" :key="t.id" :value="t.id">{{ t.label }}</option>
+          </select>
+          <button v-if="health?.auth_required" class="btn small ghost" @click="logout">退出</button>
+        </div>
       </div>
-      <button v-if="health?.auth_required" class="btn small" @click="logout">退出</button>
-    </div>
-  </header>
-  <router-view />
+    </aside>
+    <main id="main" class="main">
+      <router-view v-slot="{ Component, route: r }">
+        <Transition name="page" mode="out-in"><component :is="Component" :key="r.name === 'project' ? r.fullPath : r.name" /></Transition>
+      </router-view>
+    </main>
+  </div>
+  <router-view v-else />
+  <UiLayer />
 </template>
 
 <style scoped>
-.topbar { background: var(--surface); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 10; }
-.topbar-inner { max-width: 1120px; margin: 0 auto; padding: 0 24px; height: 52px; display: flex; align-items: center; gap: 24px; }
-.brand { font-weight: 700; color: var(--text); }
-nav { display: flex; gap: 4px; }
-nav a { color: var(--muted); padding: 6px 10px; border-radius: 6px; }
-nav a.router-link-active { color: var(--accent); background: var(--accent-soft); }
-.status { display: flex; gap: 6px; }
+.shell { display: grid; grid-template-columns: var(--sidebar-w) 1fr; min-height: 100vh; }
+.sidebar { position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; padding: 36px 24px 20px 32px; border-right: 1px solid var(--border); background: var(--bg); }
+.brand { font-family: var(--font-serif); font-size: 26px; color: var(--text); letter-spacing: -0.01em; line-height: 1.2; }
+.brand:hover { text-decoration: none; }
+.tagline { color: var(--faint); font-size: 12px; margin-top: 4px; letter-spacing: 0.08em; }
+nav { display: flex; flex-direction: column; gap: 2px; margin-top: 40px; position: relative; }
+.glide { position: absolute; left: -16px; top: 0; width: 6px; height: 6px; margin-top: -3px; border-radius: 50%; background: var(--text); opacity: 0; transform: translateY(var(--gy)); transition: transform 0.36s var(--ease-glide), opacity 0.2s; }
+.glide.show { opacity: 1; }
+nav a { font-family: var(--font-serif); font-size: 17px; color: var(--muted); padding: 5px 0; position: relative; transition: color 0.15s; }
+nav a:hover { color: var(--text); text-decoration: none; }
+nav a.on { color: var(--text); }
+.foot { margin-top: auto; display: flex; flex-direction: column; gap: 12px; }
+.status { display: flex; flex-direction: column; gap: 4px; }
+.st { color: var(--muted); display: flex; align-items: center; gap: 6px; }
+.st::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--faint); flex: none; }
+.st.good::before { background: var(--ok); }
+.st.bad { color: var(--danger); }
+.st.bad::before { background: var(--danger); }
+.st.warnish { color: var(--warn); }
+.st.warnish::before { background: var(--warn); }
+.tools { gap: 4px; }
+.theme { padding: 3px 6px; font-size: 12.5px; background: transparent; border-color: transparent; color: var(--muted); }
+.theme:hover { border-color: var(--border); }
+.main { min-width: 0; }
+
+@media (max-width: 860px) {
+  .shell { grid-template-columns: 1fr; }
+  .sidebar { position: sticky; z-index: 20; height: auto; flex-direction: row; align-items: center; gap: 16px; padding: 10px 16px; border-right: none; border-bottom: 1px solid var(--border); overflow-x: auto; }
+  .brand { font-size: 20px; }
+  .tagline, .status { display: none; }
+  nav { flex-direction: row; margin: 0; gap: 14px; }
+  nav a { font-size: 15px; white-space: nowrap; }
+  .glide { left: 0; top: auto; bottom: -6px; width: 18px; height: 2px; margin: 0; border-radius: 1px; transform: translateX(var(--gx)); }
+  .foot { margin: 0 0 0 auto; flex-direction: row; }
+}
 </style>

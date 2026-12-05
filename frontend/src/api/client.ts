@@ -26,6 +26,11 @@ export type DictEntryPatch = S['DictEntryPatch']
 export type Style = NonNullable<S['SegmentDraft']['style']>
 export type Mode = NonNullable<S['ProjectIn']['mode']>
 export type Subject = NonNullable<S['ProjectIn']['subject']>
+export type McpSettings = S['McpSettings']
+export type GeneralSettings = S['GeneralSettings']
+export type GeneralPatch = S['GeneralPatch']
+export type LlmProbeResult = S['LlmProbeResult']
+export type SnapshotInfo = S['SnapshotInfo']
 export type EntryKind = NonNullable<S['DictEntryIn']['kind']>
 
 export const STYLE_LABELS: Record<string, string> = {
@@ -163,6 +168,7 @@ export const api = {
     create: (body: ProjectIn) => req<Project>('POST', '/projects', body),
     update: (id: number, body: ProjectPatch) => req<Project>('PATCH', `/projects/${id}`, body),
     remove: (id: number) => req<void>('DELETE', `/projects/${id}`),
+    restoreSegments: (id: number) => req<Project>('POST', `/projects/${id}/segments/restore`),
     replaceSegments: (id: number, segments: SegmentDraft[]) => req<Project>('PUT', `/projects/${id}/segments`, { segments }),
     generate: (id: number, segment_ids: number[] | null = null, force = false) =>
       req<Job>('POST', `/projects/${id}/generate`, { segment_ids, force }),
@@ -192,6 +198,19 @@ export const api = {
     deleteBackup: (name: string) => req<void>('DELETE', `/system/backups/${encodeURIComponent(name)}`),
     // 备份可能很大，直接用链接下载（登录 Cookie 随请求发送），不经过内存
     backupUrl: (name: string) => `${BASE}/system/backups/${encodeURIComponent(name)}`,
+  },
+
+  settings: {
+    mcp: () => req<McpSettings>('GET', '/settings/mcp'),
+    setMcp: (enabled: boolean) => req<McpSettings>('PATCH', '/settings/mcp', { enabled }),
+    regenerateMcpToken: () => req<McpSettings>('POST', '/settings/mcp/token'),
+    general: () => req<GeneralSettings>('GET', '/settings/general'),
+    setGeneral: (body: GeneralPatch) => req<GeneralSettings>('PATCH', '/settings/general', body),
+    changeAccessToken: (current: string, next: string) => req<void>('POST', '/settings/access-token', { current, new: next }),
+    llmModels: (base_url: string, api_key: string | null, model = '') =>
+      req<LlmProbeResult>('POST', '/settings/llm/models', { base_url, api_key, model }),
+    llmTest: (base_url: string, api_key: string | null, model: string) =>
+      req<LlmProbeResult>('POST', '/settings/llm/test', { base_url, api_key, model }),
   },
 
   dictionary: {

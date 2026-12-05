@@ -11,6 +11,7 @@ export const router = createRouter({
     { path: '/projects/:id', name: 'project', component: () => import('./pages/ProjectEditor.vue'), props: (r) => ({ id: Number(r.params.id) }) },
     { path: '/voices', name: 'voices', component: () => import('./pages/VoicesPage.vue') },
     { path: '/dictionary', name: 'dictionary', component: () => import('./pages/DictionaryPage.vue') },
+    { path: '/settings', name: 'settings', component: () => import('./pages/SettingsPage.vue') },
     { path: '/system', name: 'system', component: () => import('./pages/SystemPage.vue') },
   ],
 })

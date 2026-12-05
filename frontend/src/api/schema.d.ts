@@ -298,10 +298,30 @@ export interface paths {
         get?: never;
         /**
          * Replace Segments
-         * @description 整体替换片段（例如重新预处理后）。旧片段及其音频版本会被删除。
+         * @description 整体替换片段（例如重新预处理后）。旧分段存为快照，可用 restore 撤销；旧音频版本会被删除。
          */
         put: operations["replace_segments_api_v1_projects__project_id__segments_put"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/segments/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore Segments
+         * @description 撤销上一次整体替换：恢复最近一次快照（当前分段也会存为快照，可以再撤销回来）。
+         */
+        post: operations["restore_segments_api_v1_projects__project_id__segments_restore_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -559,6 +579,116 @@ export interface paths {
         get: operations["get_reference_audio_api_v1_voices__voice_id__references__ref_id__audio_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/mcp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Mcp */
+        get: operations["get_mcp_api_v1_settings_mcp_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Patch Mcp */
+        patch: operations["patch_mcp_api_v1_settings_mcp_patch"];
+        trace?: never;
+    };
+    "/api/v1/settings/mcp/token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Regenerate Token
+         * @description 重新生成 MCP 令牌：旧令牌立即失效，各 AI 客户端需要更新配置。
+         */
+        post: operations["regenerate_token_api_v1_settings_mcp_token_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/general": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get General */
+        get: operations["get_general_api_v1_settings_general_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Patch General */
+        patch: operations["patch_general_api_v1_settings_general_patch"];
+        trace?: never;
+    };
+    "/api/v1/settings/access-token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Change Access Token
+         * @description 修改网页访问口令：之后所有设备都要用新口令重新登录。
+         */
+        post: operations["change_access_token_api_v1_settings_access_token_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/llm/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Llm Models */
+        post: operations["llm_models_api_v1_settings_llm_models_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/llm/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Llm Test */
+        post: operations["llm_test_api_v1_settings_llm_test_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -841,6 +971,91 @@ export interface components {
             /** Temperature */
             temperature: number | null;
         };
+        /** GeneralPatch */
+        GeneralPatch: {
+            /** Default Engine */
+            default_engine?: string | null;
+            /** Llm Enabled */
+            llm_enabled?: boolean | null;
+            /** Llm Provider */
+            llm_provider?: string | null;
+            /** Llm Base Url */
+            llm_base_url?: string | null;
+            /**
+             * Llm Api Key
+             * @description 空字符串表示清除
+             */
+            llm_api_key?: string | null;
+            /** Llm Model */
+            llm_model?: string | null;
+            /** Llm Timeout */
+            llm_timeout?: number | null;
+            /** Llm Chunk Chars */
+            llm_chunk_chars?: number | null;
+            /** Llm Mask Sensitive */
+            llm_mask_sensitive?: boolean | null;
+            /** Asr Enabled */
+            asr_enabled?: boolean | null;
+            /** Qc Auto Retry */
+            qc_auto_retry?: boolean | null;
+            /** Engine Idle Unload Minutes */
+            engine_idle_unload_minutes?: number | null;
+            /** Backup Interval Hours */
+            backup_interval_hours?: number | null;
+            /** Backup Keep */
+            backup_keep?: number | null;
+            /** Backup Include Audio */
+            backup_include_audio?: boolean | null;
+        };
+        /** GeneralSettings */
+        GeneralSettings: {
+            /** Default Engine */
+            default_engine: string;
+            /** Engines */
+            engines: {
+                [key: string]: unknown;
+            }[];
+            /** Llm Enabled */
+            llm_enabled: boolean;
+            /** Llm Provider */
+            llm_provider: string;
+            /** Llm Base Url */
+            llm_base_url: string;
+            /** Llm Api Key Set */
+            llm_api_key_set: boolean;
+            /** Llm Api Key Hint */
+            llm_api_key_hint: string;
+            /** Llm Model */
+            llm_model: string;
+            /** Llm Timeout */
+            llm_timeout: number;
+            /** Llm Chunk Chars */
+            llm_chunk_chars: number;
+            /** Llm Mask Sensitive */
+            llm_mask_sensitive: boolean;
+            /** Llm Configured */
+            llm_configured: boolean;
+            /** Providers */
+            providers: components["schemas"]["LlmProvider"][];
+            /** Asr Enabled */
+            asr_enabled: boolean;
+            /** Asr Installed */
+            asr_installed: boolean;
+            /** Asr Reason */
+            asr_reason: string;
+            /** Qc Auto Retry */
+            qc_auto_retry: boolean;
+            /** Engine Idle Unload Minutes */
+            engine_idle_unload_minutes: number;
+            /** Backup Interval Hours */
+            backup_interval_hours: number;
+            /** Backup Keep */
+            backup_keep: number;
+            /** Backup Include Audio */
+            backup_include_audio: boolean;
+            /** Access Token Set */
+            access_token_set: boolean;
+        };
         /** GenerateIn */
         GenerateIn: {
             /** Segment Ids */
@@ -923,6 +1138,41 @@ export interface components {
             /** Items */
             items: components["schemas"]["JobItemOut"][];
         };
+        /** LlmProbe */
+        LlmProbe: {
+            /** Base Url */
+            base_url: string;
+            /**
+             * Api Key
+             * @description 不填则用已保存的密钥
+             */
+            api_key?: string | null;
+            /**
+             * Model
+             * @default
+             */
+            model?: string;
+        };
+        /** LlmProbeResult */
+        LlmProbeResult: {
+            /** Ok */
+            ok: boolean;
+            /** Message */
+            message: string;
+            /** Models */
+            models?: string[];
+        };
+        /** LlmProvider */
+        LlmProvider: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Base Url */
+            base_url: string;
+            /** Doc */
+            doc: string;
+        };
         /** LogEntry */
         LogEntry: {
             /**
@@ -941,6 +1191,59 @@ export interface components {
         LoginIn: {
             /** Token */
             token: string;
+        };
+        /** McpCall */
+        McpCall: {
+            /** Time */
+            time: string;
+            /** Tool */
+            tool: string;
+            /** Ok */
+            ok: boolean;
+            /** Message */
+            message: string;
+        };
+        /** McpPatch */
+        McpPatch: {
+            /** Enabled */
+            enabled: boolean;
+        };
+        /** McpSettings */
+        McpSettings: {
+            /** Enabled */
+            enabled: boolean;
+            /** Url */
+            url: string;
+            /** Token */
+            token: string;
+            /** Snippets */
+            snippets: components["schemas"]["McpSnippet"][];
+            /** Tools */
+            tools: components["schemas"]["McpTool"][];
+            /** Recent Calls */
+            recent_calls: components["schemas"]["McpCall"][];
+        };
+        /** McpSnippet */
+        McpSnippet: {
+            /** Client */
+            client: string;
+            /** Label */
+            label: string;
+            /** Format */
+            format: string;
+            /** Text */
+            text: string;
+        };
+        /** McpTool */
+        McpTool: {
+            /** Name */
+            name: string;
+            /** Title */
+            title: string;
+            /** Description */
+            description: string;
+            /** Read Only */
+            read_only: boolean;
         };
         /** NormalizeIn */
         NormalizeIn: {
@@ -1060,6 +1363,8 @@ export interface components {
             done_count?: number;
             /** Original Text */
             original_text: string;
+            /** Snapshots */
+            snapshots?: components["schemas"]["SnapshotInfo"][];
             qc_summary?: components["schemas"]["QCSummary"];
             /** Segments */
             segments: components["schemas"]["SegmentOut"][];
@@ -1177,6 +1482,10 @@ export interface components {
             text: string;
             /** Note */
             note: string;
+            /** Pinyin */
+            pinyin?: string | null;
+            /** Locks */
+            locks?: components["schemas"]["Pronunciation"][];
         };
         /** SegmentAudioOut */
         SegmentAudioOut: {
@@ -1314,6 +1623,15 @@ export interface components {
             /** Segments */
             segments: components["schemas"]["SegmentDraft"][];
         };
+        /** SnapshotInfo */
+        SnapshotInfo: {
+            /** Created At */
+            created_at: string;
+            /** Source */
+            source: string;
+            /** Segment Count */
+            segment_count: number;
+        };
         /** SystemStatus */
         SystemStatus: {
             /** Version */
@@ -1339,6 +1657,16 @@ export interface components {
             recent_errors: components["schemas"]["LogEntry"][];
             /** Alerts */
             alerts: components["schemas"]["Alert"][];
+        };
+        /** TokenChange */
+        TokenChange: {
+            /**
+             * Current
+             * @default
+             */
+            current?: string;
+            /** New */
+            new: string;
         };
         /** ValidationError */
         ValidationError: {
@@ -2194,6 +2522,37 @@ export interface operations {
             };
         };
     };
+    restore_segments_api_v1_projects__project_id__segments_restore_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     update_segment_api_v1_segments__segment_id__patch: {
         parameters: {
             query?: never;
@@ -2716,6 +3075,229 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_mcp_api_v1_settings_mcp_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpSettings"];
+                };
+            };
+        };
+    };
+    patch_mcp_api_v1_settings_mcp_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["McpPatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpSettings"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    regenerate_token_api_v1_settings_mcp_token_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpSettings"];
+                };
+            };
+        };
+    };
+    get_general_api_v1_settings_general_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GeneralSettings"];
+                };
+            };
+        };
+    };
+    patch_general_api_v1_settings_general_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GeneralPatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GeneralSettings"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    change_access_token_api_v1_settings_access_token_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TokenChange"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    llm_models_api_v1_settings_llm_models_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LlmProbe"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LlmProbeResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    llm_test_api_v1_settings_llm_test_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LlmProbe"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LlmProbeResult"];
+                };
             };
             /** @description Validation Error */
             422: {
