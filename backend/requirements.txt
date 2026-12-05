@@ -10,3 +10,5 @@ pyloudnorm>=0.1.1
 httpx>=0.27
 pypinyin>=0.51
 wetext>=0.2
+mcp>=2.3
+g2pM>=0.1.2

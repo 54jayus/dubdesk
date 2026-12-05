@@ -30,8 +30,9 @@ class Settings(BaseSettings):
     # IndexTTS 模型目录（含 .venv 与 checkpoints）
     indextts_dir: Path | None = None
 
-    # 云端 LLM（OpenAI 兼容接口）
+    # 云端 LLM（OpenAI 兼容接口）；llm_provider 只用于网页上显示选中的服务商预设
     llm_enabled: bool = False
+    llm_provider: str = "custom"
     llm_base_url: str = "https://api.openai.com/v1"
     llm_api_key: str = ""
     llm_model: str = ""

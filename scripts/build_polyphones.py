@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 MIN_SAMPLES = 20
-MIN_SECOND_SHARE = 0.10
+MIN_SECOND_SHARE = 0.05
 OUT = Path(__file__).resolve().parents[1] / "config" / "text_rules" / "polyphones.tsv"
 
 

@@ -28,6 +28,8 @@ Copyright 归原作者所有。WeTextProcessing © WeNet 社区；g2pM / CPP © 
 | [pyloudnorm](https://github.com/csteinmetz1/pyloudnorm) | MIT |
 | [HTTPX](https://github.com/encode/httpx) | BSD-3-Clause |
 | [pypinyin](https://github.com/mozillazg/python-pinyin) | MIT |
+| [g2pM](https://github.com/kakaobrain/g2pM)（多音字读音预测） | Apache-2.0 |
+| [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk)（AI 客户端接入） | MIT |
 | [wetext](https://github.com/pengzhendong/wetext)（WeTextProcessing 的运行时） | Apache-2.0 |
 | 开发：[pytest](https://github.com/pytest-dev/pytest)、[Ruff](https://github.com/astral-sh/ruff) | MIT |
 

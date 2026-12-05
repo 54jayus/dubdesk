@@ -34,11 +34,12 @@ def load_texts(path: Path) -> list[str]:
     return [ln for ln in lines if ln and not ln.startswith("#")]
 
 
-def load_dictionary():
+def load_dictionary(path: Path | None):
+    """读音词典：网页「发音词典」导出的 JSON；不给则只做规范化、不标注拼音。"""
     from app.services.text.pronunciation import PronunciationDict, normalize_pinyin
 
-    items = json.loads((ROOT / "config" / "pronunciation.seed.json").read_text(encoding="utf-8"))
-    return PronunciationDict({i["word"]: normalize_pinyin(i["pinyin"]) for i in items})
+    items = json.loads(path.read_text(encoding="utf-8")) if path else []
+    return PronunciationDict({i["word"]: normalize_pinyin(i["pinyin"]) for i in items if i.get("pinyin")})
 
 
 def prepare(text: str, variant: str, backend, dictionary) -> str:
@@ -79,6 +80,7 @@ def main() -> None:
     ap.add_argument("--variant", default="all", choices=["raw", "norm", "pinyin", "all"])
     ap.add_argument("--out", type=Path, default=ROOT / "storage" / "eval" / "out")
     ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--dict", type=Path, help="发音词典 JSON（网页「发音词典」导出）")
     args, extra = ap.parse_known_args()
     # 模型加载时可能切换工作目录，先把路径都转成绝对路径
     args.ref = args.ref.resolve() if args.ref else None
@@ -97,7 +99,7 @@ def main() -> None:
     variants = ["raw", "norm", "pinyin"] if args.variant == "all" else [args.variant]
     if "pinyin" in variants and not getattr(backend, "SUPPORTS_PINYIN", False):
         variants.remove("pinyin")
-    dictionary = load_dictionary()
+    dictionary = load_dictionary(args.dict)
 
     out_dir = args.out / args.model
     out_dir.mkdir(parents=True, exist_ok=True)

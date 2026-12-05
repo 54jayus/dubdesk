@@ -101,7 +101,6 @@ dubdesk/
 │   └── .env.example
 ├── frontend/                # Web 客户端（Vue 3 + TypeScript + Vite）
 ├── shared/openapi.json      # 由后端导出，前端据此生成类型
-├── config/pronunciation.seed.json   # 词典初始数据（导入用）
 ├── scripts/                 # 安装、启动、导出 OpenAPI、模型评测
 ├── storage/                 # 运行时数据（不入库）
 └── docs/
@@ -170,7 +169,7 @@ dubdesk/
 
 ### 4.2 发音词典
 
-- 数据库表为唯一数据源；`config/pronunciation.seed.json` 只在首次启动时导入，并支持手动导入/导出。
+- 数据库表为唯一数据源，支持导入/导出 JSON。默认词典为空：常见词的多音字由模型按上下文判断，词典只收模型容易读错、又会反复出现的词（专业术语、人名地名、行业读法）。标注有代价（被标的字失去汉字上下文、声调被锁定），所以不预置大量词条。
 - 词条分两类：
   - **多音字拼音**（`kind=pinyin`）：带声调数字的拼音，空格分隔，如 `重根 → chong2 gen1`。生成时只给多音字加标注。
   - **读法替换**（`kind=reading`）：规范化之前把整词换成要读的文字，用于术语、缩写、英文词，如 `HOLD → hold`、`Modbus → mod bus`。英文词按完整单词匹配（`IC` 不会命中 `ICBO`），替换结果不再经过规则改写。
@@ -261,7 +260,7 @@ class TTSEngine(ABC):
 
 - **第 1 层** `audio/processing.audio_check`：几乎为空、语速异常（< 1.5 或 > 9 字/秒）、静音超过一半算严重，直接判未通过并重试；削波只提示。
 - **第 2 层** `qc/compare.py` + `qc/asr.py`：FunASR Paraformer-zh 跑在独立环境的子进程里（默认 CPU，见 [engines/funasr.md](engines/funasr.md)）。双方转成不带声调的拼音后用 difflib 对齐；连续两个以上的字不同、字母不同或差异超过 10% 判未通过，零散单字差异记为「细小差异」不重试。重试后两个版本都保留，选更好的作为当前版本。
-- **第 3 层** `qc/risk.py`：多音字提示表 `config/text_rules/polyphones.tsv` 由 `scripts/build_polyphones.py` 从 CPP 数据集生成，只收第二常见读音不少于 10% 的字（152 个）；在 pypinyin 词库词语里、或已有词典标注的字不提示。真实文稿回归集中约 12% 的句子有提示。另外标出词典标注和连续 4 个以上的字母。
+- **第 3 层** `qc/risk.py` + `qc/reading.py`：多音字表 `config/text_rules/polyphones.tsv` 由 `scripts/build_polyphones.py` 从 CPP 数据集生成（第二常见读音不少于 5%，195 字）。按上下文预测每个多音字应读什么：在 pypinyin 词库词里按词，否则用 g2pM（Apache-2.0，只依赖 numpy，CPP 测试集约 97%）。只在「应读较少见读音」时提示（TTS 最容易读成常见读音），提示写明应读什么；pypinyin 单字读音作第二意见，不一致时把两种读音都列出。每条提示附带「一键锁定」的片段级标注（多音字和相邻字组成词，只锁这一处）。词典已标注的不提示。本地真实文稿回归集中约 2% 的句子有提示（旧规则约 12%）。另外标出词典标注和连续 4 个以上的字母。
 - 片段的质检结论：通过 / 重试后通过 / 待确认 / 已确认（人工点「确认无误」）/ 未回检（未启用 ASR）。工作台可「只看需要试听的」：待确认、未回检和有风险提示的片段。
 音高曲线判断声调目前不够准，暂不投入。
 

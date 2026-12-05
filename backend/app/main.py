@@ -9,9 +9,13 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api import audio, dictionary, projects, system, text, voices
+from app.api import settings as settings_api
 from app.core.config import APP_VERSION, get_settings
 from app.core.db import init_engine, session_scope
 from app.engines.registry import get_manager, init_manager
+from app.mcp_tools import build_mcp
+from app.mcp_tools.server import token_cache
+from app.services import app_settings
 from app.services.dictionary import seed_if_empty
 from app.services.maintenance import Maintenance
 from app.services.monitor import recent_errors
@@ -22,7 +26,7 @@ log = logging.getLogger("app")
 
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI):
+async def lifespan(app: FastAPI):
     settings = get_settings()
     settings.ensure_dirs()
     logging.basicConfig(
@@ -38,6 +42,7 @@ async def lifespan(_app: FastAPI):
     init_engine(settings.db_path)
     with session_scope() as s:
         seed_if_empty(s, settings.pronunciation_seed)
+        app_settings.apply_overrides(settings, s)  # 网页上改过的设置优先于 .env
     manager = init_manager(settings.engine_ids)
     if settings.default_engine not in manager.ids():
         log.warning("默认引擎 %s 未启用", settings.default_engine)
@@ -57,7 +62,9 @@ async def lifespan(_app: FastAPI):
         threading.Thread(target=_preload, name="engine-preload", daemon=True).start()
     if not settings.app_access_token:
         log.warning("未设置 APP_ACCESS_TOKEN，接口不鉴权，仅适合本机开发")
-    yield
+    token_cache.invalidate()
+    async with app.state.mcp.session_manager.run():
+        yield
     maintenance.stop()
     worker.stop()
     get_manager().unload_all()  # 结束模型子进程，释放显存
@@ -68,8 +75,12 @@ def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(title="DubDesk", version=APP_VERSION, lifespan=lifespan)
 
+    # MCP（AI 客户端接入）：路由须在网页静态文件之前注册
+    app.state.mcp, mcp_route = build_mcp()
+    app.router.routes.append(mcp_route)
+
     api_prefix = "/api/v1"
-    for module in (system, voices, text, projects, dictionary, audio):
+    for module in (system, voices, text, projects, dictionary, audio, settings_api):
         app.include_router(module.router, prefix=api_prefix)
 
     @app.exception_handler(RuntimeError)

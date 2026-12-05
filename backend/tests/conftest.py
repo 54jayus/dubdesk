@@ -28,6 +28,8 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("DEFAULT_ENGINE", "mock")
     monkeypatch.setenv("PRELOAD_ENGINE", "false")
     monkeypatch.setenv("ASR_ENABLED", "false")
+    # 仓库不再自带词典种子；测试用固定的种子数据
+    monkeypatch.setenv("PRONUNCIATION_SEED", str(Path(__file__).parent / "data" / "pronunciation_test_seed.json"))
     get_settings.cache_clear()
     from app.main import create_app
 

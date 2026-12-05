@@ -3,6 +3,7 @@ from __future__ import annotations
 import shutil
 import tempfile
 import zipfile
+from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
@@ -30,6 +31,7 @@ from app.schemas import (
     SegmentOut,
     SegmentPatch,
     SegmentsReplace,
+    SnapshotInfo,
 )
 from app.services.audio import ffmpeg, processing
 from app.services.dictionary import load_dictionary
@@ -92,7 +94,11 @@ def _project_out(session: Session, p: Project) -> ProjectOut:
     for s in segments:
         key = {None: "pending", "pass": "passed"}.get(s.qc_state, s.qc_state)
         setattr(qc, key, getattr(qc, key) + 1)
-    return ProjectOut(**base, original_text=p.original_text, segments=segments, qc_summary=qc)
+    snapshots = [
+        SnapshotInfo(created_at=x["created_at"], source=x["source"], segment_count=len(x["segments"]))
+        for x in (p.segment_snapshots or [])
+    ]
+    return ProjectOut(**base, original_text=p.original_text, segments=segments, qc_summary=qc, snapshots=snapshots)
 
 
 def _validate_refs(session: Session, voice_id: int | None, engine_id: str | None) -> None:
@@ -160,19 +166,56 @@ def delete_project(project_id: int, session: Session = Depends(get_session)) -> 
     shutil.rmtree(get_settings().storage_dir / "audio" / f"p{project_id}", ignore_errors=True)
 
 
+MAX_SNAPSHOTS = 5
+_SNAPSHOT_FIELDS = ("text", "source_text", "style", "emotion", "speed", "pause_after_ms", "pronunciations", "warnings")
+
+
+def _snapshot(p: Project, source: str) -> dict:
+    return {
+        "created_at": datetime.now(UTC).isoformat(),
+        "source": source,
+        "segments": [{f: getattr(seg, f) for f in _SNAPSHOT_FIELDS} for seg in p.segments],
+    }
+
+
+def replace_project_segments(session: Session, p: Project, drafts: list[SegmentDraft], source: str) -> None:
+    """整体替换片段。替换前把旧分段存为快照（可撤销）；旧片段的音频版本会被删除。
+
+    source：谁做的替换（web / ai / restore），显示在撤销提示里。
+    """
+    _ensure_idle(session, p)
+    if p.segments:
+        p.segment_snapshots = [*(p.segment_snapshots or []), _snapshot(p, source)][-MAX_SNAPSHOTS:]
+    p.segments.clear()
+    session.flush()
+    p.segments = _make_segments(drafts)
+    p.updated_at = datetime.now(UTC)
+    session.commit()
+    shutil.rmtree(get_settings().storage_dir / "audio" / f"p{p.id}", ignore_errors=True)
+    session.refresh(p)
+
+
 @router.put("/projects/{project_id}/segments", response_model=ProjectOut)
 def replace_segments(
     project_id: int, body: SegmentsReplace, session: Session = Depends(get_session)
 ) -> ProjectOut:
-    """整体替换片段（例如重新预处理后）。旧片段及其音频版本会被删除。"""
+    """整体替换片段（例如重新预处理后）。旧分段存为快照，可用 restore 撤销；旧音频版本会被删除。"""
     p = _get_project(session, project_id)
-    _ensure_idle(session, p)
-    p.segments.clear()
+    replace_project_segments(session, p, body.segments, "web")
+    return _project_out(session, p)
+
+
+@router.post("/projects/{project_id}/segments/restore", response_model=ProjectOut)
+def restore_segments(project_id: int, session: Session = Depends(get_session)) -> ProjectOut:
+    """撤销上一次整体替换：恢复最近一次快照（当前分段也会存为快照，可以再撤销回来）。"""
+    p = _get_project(session, project_id)
+    snapshots = list(p.segment_snapshots or [])
+    if not snapshots:
+        raise HTTPException(400, "没有可以恢复的分段")
+    last = snapshots.pop()
+    p.segment_snapshots = snapshots
     session.flush()
-    p.segments = _make_segments(body.segments)
-    session.commit()
-    shutil.rmtree(get_settings().storage_dir / "audio" / f"p{project_id}", ignore_errors=True)
-    session.refresh(p)
+    replace_project_segments(session, p, [SegmentDraft(**seg) for seg in last["segments"]], "restore")
     return _project_out(session, p)
 
 

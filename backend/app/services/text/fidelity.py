@@ -49,3 +49,24 @@ def check(original: str, processed_segments: list[str], mode: str) -> list[str]:
 def segment_diff(original: str, processed: str) -> bool:
     """单段是否与原文（去标点后）不同。"""
     return strip_punct(original) != strip_punct(processed)
+
+
+def describe_differences(original: str, processed: str, limit: int = 3, context: int = 8) -> list[str]:
+    """去标点后逐字对比，列出前几处差异（带上下文），帮助定位改动。"""
+    a, b = strip_punct(original), strip_punct(processed)
+    out: list[str] = []
+    for tag, i1, i2, j1, j2 in SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if tag == "equal":
+            continue
+        before = a[max(0, i1 - context):i1]
+        after = a[i2:i2 + context]
+        old, new = a[i1:i2], b[j1:j2]
+        if tag == "delete":
+            out.append(f"…{before}【缺少：{old}】{after}…")
+        elif tag == "insert":
+            out.append(f"…{before}【多出：{new}】{after}…")
+        else:
+            out.append(f"…{before}【原文：{old} → 现在：{new}】{after}…")
+        if len(out) >= limit:
+            break
+    return out

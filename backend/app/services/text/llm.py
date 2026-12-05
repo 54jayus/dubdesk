@@ -100,7 +100,9 @@ class LLMClient:
     @property
     def configured(self) -> bool:
         s = self.settings
-        return s.llm_enabled and bool(s.llm_api_key) and bool(s.llm_model)
+        # 本机模型服务（Ollama 等）不需要密钥
+        local = any(h in s.llm_base_url for h in ("://localhost", "://127.0.0.1", "://[::1]"))
+        return s.llm_enabled and bool(s.llm_model) and bool(s.llm_base_url) and (bool(s.llm_api_key) or local)
 
     def segment(self, text: str, mode: str) -> list[LLMSegmentResult]:
         s = self.settings
@@ -114,7 +116,7 @@ class LLMClient:
             ],
         }
         url = s.llm_base_url.rstrip("/") + "/chat/completions"
-        headers = {"Authorization": f"Bearer {s.llm_api_key}"}
+        headers = _headers(s.llm_api_key)
         try:
             with httpx.Client(timeout=s.llm_timeout, transport=self._transport) as client:
                 resp = client.post(url, json=payload, headers=headers)
@@ -137,3 +139,63 @@ class LLMClient:
             )
             for seg in parsed.segments
         ]
+
+
+# ---- 服务商预设与连接测试（网页「设置 → 云端 LLM」） ------------------------------
+# 均为 OpenAI 兼容的 Chat Completions 接口；地址以各服务商文档为准。
+PROVIDERS: list[dict[str, str]] = [
+    {"id": "deepseek", "name": "DeepSeek", "base_url": "https://api.deepseek.com/v1", "doc": "https://api-docs.deepseek.com/"},
+    {"id": "qwen", "name": "通义千问（阿里云百炼）", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+     "doc": "https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope"},
+    {"id": "moonshot", "name": "Kimi（月之暗面）", "base_url": "https://api.moonshot.cn/v1", "doc": "https://platform.moonshot.cn/docs"},
+    {"id": "zhipu", "name": "智谱 GLM", "base_url": "https://open.bigmodel.cn/api/paas/v4", "doc": "https://docs.bigmodel.cn/"},
+    {"id": "doubao", "name": "豆包（火山方舟）", "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+     "doc": "https://www.volcengine.com/docs/82379"},
+    {"id": "siliconflow", "name": "硅基流动", "base_url": "https://api.siliconflow.cn/v1", "doc": "https://docs.siliconflow.cn/"},
+    {"id": "openai", "name": "OpenAI", "base_url": "https://api.openai.com/v1", "doc": "https://platform.openai.com/docs"},
+    {"id": "openrouter", "name": "OpenRouter", "base_url": "https://openrouter.ai/api/v1", "doc": "https://openrouter.ai/docs"},
+    {"id": "ollama", "name": "Ollama（本机模型）", "base_url": "http://localhost:11434/v1", "doc": "https://ollama.com/"},
+    {"id": "custom", "name": "自定义（OpenAI 兼容）", "base_url": "", "doc": ""},
+]
+
+
+def _headers(api_key: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {api_key}"} if api_key else {}
+
+
+def _http_error(e: httpx.HTTPError) -> str:
+    if isinstance(e, httpx.HTTPStatusError):
+        code = e.response.status_code
+        hint = {401: "密钥无效", 403: "没有权限", 404: "地址或模型不存在", 429: "请求过于频繁或额度不足"}.get(code, "")
+        body = e.response.text[:200]
+        return f"HTTP {code}{('（' + hint + '）') if hint else ''}：{body}"
+    return f"{type(e).__name__}: {e}"
+
+
+def list_models(base_url: str, api_key: str, timeout: float = 15.0,
+                transport: httpx.BaseTransport | None = None) -> list[str]:
+    try:
+        with httpx.Client(timeout=timeout, transport=transport) as client:
+            resp = client.get(base_url.rstrip("/") + "/models", headers=_headers(api_key))
+            resp.raise_for_status()
+            data = resp.json().get("data", [])
+    except httpx.HTTPError as e:
+        raise LLMError(_http_error(e)) from e
+    except ValueError as e:
+        raise LLMError(f"返回的不是 JSON：{e}") from e
+    return sorted(str(m.get("id")) for m in data if isinstance(m, dict) and m.get("id"))
+
+
+def ping(base_url: str, api_key: str, model: str, timeout: float = 30.0,
+         transport: httpx.BaseTransport | None = None) -> str:
+    """发一条极短的请求，确认地址、密钥、模型都可用。返回模型的回复。"""
+    payload = {"model": model, "max_tokens": 8, "messages": [{"role": "user", "content": "只回复：OK"}]}
+    try:
+        with httpx.Client(timeout=timeout, transport=transport) as client:
+            resp = client.post(base_url.rstrip("/") + "/chat/completions", json=payload, headers=_headers(api_key))
+            resp.raise_for_status()
+            return str(resp.json()["choices"][0]["message"]["content"]).strip()
+    except httpx.HTTPError as e:
+        raise LLMError(_http_error(e)) from e
+    except (KeyError, IndexError, ValueError) as e:
+        raise LLMError(f"返回格式不符合 OpenAI 接口：{e}") from e

@@ -1,0 +1,495 @@
+"""MCP 服务：Streamable HTTP（无状态、JSON 响应），挂在与网页同一个服务的 /mcp 上。
+
+设计参考 Easy Exam 的 MCP 接入：
+- 与网页共用同一个进程和数据库，AI 改的数据网页上立刻可见；
+- 工具按「业务动作」划分，复用网页接口的同一套函数与校验；
+- 参数校验和业务错误都返回能看懂的中文说明，交给 AI 自行修正；
+- 会删除已生成音频的操作要求 AI 先征得用户同意、带确认参数重试；整体替换分段前保留快照，网页上可撤销。
+
+安全：独立的 MCP 令牌（Authorization: Bearer），可在网页「设置 → AI 接入」重新生成；
+拒绝带 Origin 的浏览器请求，防止网页借用户浏览器访问本服务。
+"""
+
+from __future__ import annotations
+
+import functools
+import json
+import logging
+import secrets
+import threading
+from collections import deque
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Annotated, Any, Literal
+
+from fastapi import HTTPException
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.transport_security import TransportSecuritySettings
+from mcp_types import ToolAnnotations
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from starlette.routing import Route
+
+from app.api import projects as projects_api
+from app.core.config import APP_VERSION, get_settings
+from app.core.db import session_scope
+from app.mcp_tools.guide import GUIDE, INSTRUCTIONS
+from app.models import Job, Project, PronunciationEntry, Segment, Voice
+from app.schemas import ProjectIn, ProjectPatch, Pronunciation, SegmentDraft, SegmentPatch
+from app.services import app_settings
+from app.services.dictionary import check_entry, load_dictionary
+from app.services.qc.risk import risk_hints
+from app.services.text import fidelity
+from app.services.text.pipeline import clean, finalize, preprocess, strip_markers
+from app.services.text.pronunciation import normalize_pinyin, validate_pinyin
+from app.services.text.segmenter import STYLE_EMOTION
+
+log = logging.getLogger(__name__)
+
+MCP_PATH = "/mcp"
+Style = Literal["explanation", "question", "emphasis", "example", "reasoning", "summary"]
+Mode = Literal["conservative", "natural"]
+Subject = Literal["general", "math", "electrical"]
+
+
+# ---- 调用记录（网页「AI 接入」里显示最近的调用） -------------------------------
+class CallLog:
+    def __init__(self, size: int = 50) -> None:
+        self._items: deque[dict[str, Any]] = deque(maxlen=size)
+        self._lock = threading.Lock()
+
+    def add(self, tool: str, ok: bool, message: str) -> None:
+        with self._lock:
+            self._items.appendleft(
+                {"time": datetime.now(UTC).isoformat(), "tool": tool, "ok": ok, "message": message[:300]}
+            )
+
+    def items(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return list(self._items)
+
+
+call_log = CallLog()
+
+
+def _logged(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """记录调用；网页接口函数抛出的 HTTPException 转成工具错误（中文说明原样给 AI）。"""
+
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        try:
+            result = fn(*args, **kwargs)
+        except HTTPException as e:
+            call_log.add(fn.__name__, False, str(e.detail))
+            raise ToolError(str(e.detail)) from e
+        except ToolError as e:
+            call_log.add(fn.__name__, False, str(e))
+            raise
+        except Exception as e:
+            call_log.add(fn.__name__, False, f"{type(e).__name__}: {e}")
+            raise
+        call_log.add(fn.__name__, True, "")
+        return result
+
+    return wrapper
+
+
+# ---- 数据整理：只给 AI 需要的字段，减少上下文占用 ------------------------------
+def _segment_brief(session: Any, seg: Segment) -> dict[str, Any]:
+    out = projects_api._segment_out(session, seg)
+    item: dict[str, Any] = {
+        "id": seg.id, "idx": seg.idx, "source_text": seg.source_text, "text": seg.text,
+        "style": seg.style, "speed": seg.speed, "pause_after_ms": seg.pause_after_ms,
+        "status": seg.status,
+    }
+    if seg.pronunciations:
+        item["pronunciations"] = seg.pronunciations
+    if seg.warnings:
+        item["warnings"] = seg.warnings
+    if out.qc_state:
+        item["qc_state"] = out.qc_state
+    if out.current_audio and out.current_audio.qc.get("asr"):
+        asr = out.current_audio.qc["asr"]
+        item["asr"] = {"heard": asr.get("text"), "status": asr.get("status"), "diffs": asr.get("diffs")}
+    if out.hints:
+        item["hints"] = [{"kind": h.kind, "text": h.text, "note": h.note, **({"locks": [lk.model_dump() for lk in h.locks]} if h.locks else {})}
+                         for h in out.hints]
+    return item
+
+
+def _project_brief(session: Any, p: Project, include_text: bool = True) -> dict[str, Any]:
+    out = projects_api._project_out(session, p)
+    data: dict[str, Any] = {
+        "id": p.id, "title": p.title, "mode": p.mode, "subject": p.subject, "voice_id": p.voice_id,
+        "segment_count": len(p.segments), "qc_summary": out.qc_summary.model_dump(),
+        "web_path": f"/projects/{p.id}",
+    }
+    if include_text:
+        data["original_text"] = p.original_text
+    data["segments"] = [_segment_brief(session, s) for s in p.segments]
+    return data
+
+
+# ---- 工具参数 ---------------------------------------------------------------
+class SegmentInput(BaseModel):
+    text: str = Field(min_length=1, max_length=500, description="这一段的原文（数字、公式、单位保持原写法）")
+    style: Style = Field("explanation", description="语气风格")
+    speed: float = Field(1.0, ge=0.8, le=1.2, description="语速，默认 1.0")
+    pause_after_ms: int = Field(500, ge=0, le=3000, description="这一段之后的停顿（毫秒）")
+    notes: list[str] = Field(default_factory=list, max_length=5, description="提醒人工校对的事项")
+    pronunciations: list[Pronunciation] = Field(
+        default_factory=list, max_length=10,
+        description="只给拿不准的多音字词：{word, pinyin}，pinyin 带声调数字，如 chong2 gen1",
+    )
+
+
+def _check_pronunciations(prons: list[Pronunciation], source: str) -> list[dict[str, str]]:
+    out = []
+    for p in prons:
+        if p.word not in source:
+            raise ToolError(f"读音标注的词「{p.word}」不在这一段原文里：{source[:40]}")
+        err = validate_pinyin(p.word, p.pinyin)
+        if err:
+            raise ToolError(f"「{p.word}」{err}")
+        out.append({"word": p.word, "pinyin": normalize_pinyin(p.pinyin)})
+    return out
+
+
+def _drafts(session: Any, project: Project, segments: list[SegmentInput]) -> list[SegmentDraft]:
+    dictionary = load_dictionary(session)
+    drafts = []
+    for seg in segments:
+        source = seg.text.strip()
+        synth, prons, warns = finalize(source, dictionary, project.subject)
+        mine = _check_pronunciations(seg.pronunciations, source)
+        words = {p["word"] for p in mine}
+        merged = [*mine, *[p for p in prons if p["word"] not in words]]
+        drafts.append(SegmentDraft(
+            text=synth, source_text=source, style=seg.style, emotion=STYLE_EMOTION[seg.style],
+            speed=seg.speed, pause_after_ms=seg.pause_after_ms,
+            pronunciations=[Pronunciation(**p) for p in merged],
+            warnings=[f"AI 提示：{n}" for n in seg.notes] + warns,
+        ))
+    return drafts
+
+
+# ---- 工具 -----------------------------------------------------------------
+def _register_tools(srv: MCPServer) -> None:
+    ro = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False)
+    rw = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False)
+    destructive = ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False)
+
+    @srv.tool(title="查看操作指南", annotations=ro)
+    @_logged
+    def get_guide(
+        topic: Annotated[Literal["overview", "preprocess", "pronunciation", "review"], Field(
+            description="overview 概览 / preprocess 分段预处理规则 / pronunciation 读音 / review 质检与试听")] = "preprocess",
+    ) -> str:
+        """DubDesk 操作指南。第一次分段预处理前必须先读 preprocess。"""
+        return GUIDE[topic]
+
+    @srv.tool(title="列出文稿", annotations=ro)
+    @_logged
+    def list_projects() -> list[dict[str, Any]]:
+        """列出全部文稿（最近修改的在前）：编号、标题、片段数、已生成数。"""
+        with session_scope() as s:
+            return [
+                {"id": x.id, "title": x.title, "subject": x.subject, "mode": x.mode,
+                 "segment_count": x.segment_count, "done_count": x.done_count,
+                 "updated_at": x.updated_at.isoformat()}
+                for x in projects_api.list_projects(s)
+            ]
+
+    @srv.tool(title="查看文稿", annotations=ro)
+    @_logged
+    def get_project(
+        project_id: int,
+        include_text: Annotated[bool, Field(description="是否返回原文 original_text")] = True,
+    ) -> dict[str, Any]:
+        """文稿详情：原文、设置和全部片段（原文、朗读文本、风格、读音标注、质检结论与提示）。"""
+        with session_scope() as s:
+            return _project_brief(s, projects_api._get_project(s, project_id), include_text)
+
+    @srv.tool(title="新建文稿", annotations=rw)
+    @_logged
+    def create_project(
+        title: Annotated[str, Field(min_length=1, max_length=200)],
+        text: Annotated[str, Field(min_length=1, max_length=50000, description="文稿全文")],
+        subject: Annotated[Subject, Field(description="内容领域，决定 ∥、Ω 等符号的读法")] = "general",
+        mode: Annotated[Mode, Field(description="conservative 逐字保留 / natural 允许口语化")] = "conservative",
+        voice_id: Annotated[int | None, Field(description="音色编号，可用 list_voices 查看；可稍后在网页上选")] = None,
+    ) -> dict[str, Any]:
+        """新建文稿，先按规则自动分段（可立即生成）。之后建议按 get_guide(preprocess) 的规则重新分段并用 set_segments 写回。"""
+        with session_scope() as s:
+            result = preprocess(text, mode, False, get_settings(), load_dictionary(s), subject=subject)
+            drafts = [SegmentDraft(**seg.__dict__) for seg in result.segments]
+            body = ProjectIn(title=title, original_text=text, mode=mode, voice_id=voice_id, subject=subject, segments=drafts)
+            out = projects_api.create_project(body, s)
+            return {"id": out.id, "title": out.title, "segment_count": len(out.segments), "web_path": f"/projects/{out.id}",
+                    "warnings": result.warnings}
+
+    @srv.tool(title="写回分段", annotations=destructive)
+    @_logged
+    def set_segments(
+        project_id: int,
+        segments: Annotated[list[SegmentInput], Field(min_length=1, max_length=2000)],
+        mode: Annotated[Mode | None, Field(description="不填则用文稿当前的模式")] = None,
+        discard_audio: Annotated[bool, Field(
+            description="文稿已有生成的音频时，替换分段会删除这些音频。征得用户同意后才设为 true")] = False,
+    ) -> dict[str, Any]:
+        """用你的分段整体替换文稿的片段。服务端校验没有漏改内容，再统一转换数字公式读法、应用词典。
+        替换前的分段会保存为快照，用户可在网页上撤销。"""
+        with session_scope() as s:
+            p = projects_api._get_project(s, project_id)
+            mode_ = mode or p.mode
+            source, _markers = strip_markers(p.original_text)
+            source = clean(source)
+            texts = [seg.text for seg in segments]
+            if source:
+                problems = fidelity.check(source, texts, mode_)
+                if problems:
+                    detail = fidelity.describe_differences(source, "".join(texts)) if mode_ == "conservative" else []
+                    raise ToolError("未通过内容校验，未写入：" + "；".join(problems)
+                                    + ("\n差异位置：\n" + "\n".join(detail) if detail else ""))
+            generated = sum(1 for seg in p.segments if seg.current_audio_id)
+            if generated and not discard_audio:
+                raise ToolError(
+                    f"该文稿已有 {generated} 段生成了音频，替换分段会删除这些音频（相同文本再次生成时不会重复推理的缓存也会清除）。"
+                    "请先征得用户同意，再带 discard_audio=true 重试；替换前的分段会保留快照，用户可在网页上撤销。"
+                )
+            drafts = _drafts(s, p, segments)
+            if mode and mode != p.mode:
+                p.mode = mode
+            if not p.original_text:
+                p.original_text = "\n".join(texts)
+            projects_api.replace_project_segments(s, p, drafts, "ai")
+            warnings = [w for d in drafts for w in d.warnings if not w.startswith("AI 提示")]
+            return {
+                "ok": True, "segment_count": len(drafts),
+                "pronunciations": sum(len(d.pronunciations) for d in drafts),
+                "warnings": warnings[:20], "web_path": f"/projects/{p.id}",
+                "undo": "用户可在网页文稿页点「撤销」恢复替换前的分段",
+            }
+
+    @srv.tool(title="修改片段", annotations=rw)
+    @_logged
+    def update_segment(
+        segment_id: int,
+        text: Annotated[str | None, Field(min_length=1, max_length=500, description="新的原文；会重新规范化")] = None,
+        style: Style | None = None,
+        speed: Annotated[float | None, Field(ge=0.8, le=1.2)] = None,
+        pause_after_ms: Annotated[int | None, Field(ge=0, le=3000)] = None,
+        pronunciations: Annotated[list[Pronunciation] | None, Field(
+            max_length=10, description="替换这一段的读音标注；[] 清空")] = None,
+    ) -> dict[str, Any]:
+        """修改单个片段。改原文后自动重新规范化；已生成的音频保留为历史版本，需要重新 generate。"""
+        with session_scope() as s:
+            seg = projects_api._get_segment(s, segment_id)
+            data: dict[str, Any] = {}
+            if text is not None:
+                data.update(text=text.strip(), renormalize=True)
+            if style is not None:
+                data.update(style=style, emotion=STYLE_EMOTION[style])
+            if speed is not None:
+                data["speed"] = speed
+            if pause_after_ms is not None:
+                data["pause_after_ms"] = pause_after_ms
+            if pronunciations is not None:
+                data["pronunciations"] = _check_pronunciations(pronunciations, text or seg.source_text)
+            if not data:
+                raise ToolError("没有要修改的内容")
+            projects_api.update_segment(segment_id, SegmentPatch(**data), s)
+            s.refresh(seg)
+            return _segment_brief(s, seg)
+
+    @srv.tool(title="预览读法", annotations=ro)
+    @_logged
+    def preview_reading(
+        text: Annotated[str, Field(min_length=1, max_length=2000)],
+        subject: Subject = "general",
+    ) -> dict[str, Any]:
+        """查看一段文字实际会怎么读：规范化后的朗读文本、会应用的读音标注、需要留意的提示（多音字、字母串）。"""
+        with session_scope() as s:
+            synth, prons, warns = finalize(text, load_dictionary(s), subject)
+        return {"text": synth, "pronunciations": prons, "warnings": warns,
+                "hints": [{"kind": h["kind"], "text": h["text"], "note": h["note"], **({"locks": h["locks"]} if h.get("locks") else {})}
+                          for h in risk_hints(synth, prons)]}
+
+    @srv.tool(title="列出音色", annotations=ro)
+    @_logged
+    def list_voices() -> list[dict[str, Any]]:
+        """列出可用音色：编号、名称、参考录音的风格。"""
+        with session_scope() as s:
+            voices = s.scalars(select(Voice).order_by(Voice.id)).all()
+            return [
+                {"id": v.id, "name": v.name, "description": v.description, "default_speed": v.default_speed,
+                 "reference_styles": sorted({r.style for r in v.references})}
+                for v in voices
+            ]
+
+    @srv.tool(title="设置文稿", annotations=rw)
+    @_logged
+    def update_project(
+        project_id: int,
+        title: Annotated[str | None, Field(min_length=1, max_length=200)] = None,
+        voice_id: int | None = None,
+        subject: Subject | None = None,
+        mode: Mode | None = None,
+    ) -> dict[str, Any]:
+        """修改文稿标题、音色、内容领域或模式。"""
+        data = {k: v for k, v in {"title": title, "voice_id": voice_id, "subject": subject, "mode": mode}.items()
+                if v is not None}
+        if not data:
+            raise ToolError("没有要修改的内容")
+        with session_scope() as s:
+            out = projects_api.update_project(project_id, ProjectPatch(**data), s)
+            return {"id": out.id, "title": out.title, "voice_id": out.voice_id, "subject": out.subject, "mode": out.mode}
+
+    @srv.tool(title="生成语音", annotations=rw)
+    @_logged
+    def generate(
+        project_id: int,
+        segment_ids: Annotated[list[int] | None, Field(description="只生成这些片段；不填则生成全部")] = None,
+        force: Annotated[bool, Field(description="忽略缓存重新合成")] = False,
+    ) -> dict[str, Any]:
+        """提交生成任务（GPU 串行执行，自动质检）。返回任务编号，用 get_job 查看进度。文稿须先设置音色。"""
+        with session_scope() as s:
+            p = projects_api._get_project(s, project_id)
+            if p.voice_id is None:
+                raise ToolError("文稿还没有设置音色：先用 list_voices 查看，再用 update_project 设置 voice_id")
+            job = projects_api._submit(s, p, segment_ids, force)
+            return {"job_id": job.id, "total": job.total, "status": job.status}
+
+    @srv.tool(title="查看任务", annotations=ro)
+    @_logged
+    def get_job(job_id: int) -> dict[str, Any]:
+        """生成任务的进度：状态、完成数、失败数、预计剩余秒数。"""
+        with session_scope() as s:
+            job = s.get(Job, job_id)
+            if job is None:
+                raise ToolError("任务不存在")
+            failed = [{"segment_id": i.segment_id, "error": i.error} for i in job.items if i.status == "failed"]
+            return {"job_id": job.id, "project_id": job.project_id, "status": job.status, "total": job.total,
+                    "done": job.done, "failed": job.failed, "eta_seconds": job.eta_seconds, "error": job.error,
+                    "failed_items": failed[:20]}
+
+    @srv.tool(title="查词典", annotations=ro)
+    @_logged
+    def dictionary_search(query: Annotated[str, Field(max_length=50, description="词语；空则列出全部")] = "") -> list[dict[str, Any]]:
+        """查发音词典（对所有文稿生效的读音标注与读法替换）。"""
+        with session_scope() as s:
+            stmt = select(PronunciationEntry).order_by(PronunciationEntry.word)
+            if query:
+                stmt = stmt.where(PronunciationEntry.word.contains(query))
+            return [
+                {"word": e.word, "kind": e.kind, "pinyin": e.pinyin, "reading": e.reading, "category": e.category,
+                 "note": e.note, "enabled": e.enabled}
+                for e in s.scalars(stmt.limit(200)).all()
+            ]
+
+    @srv.tool(title="加入词典", annotations=rw)
+    @_logged
+    def dictionary_add(
+        word: Annotated[str, Field(min_length=1, max_length=50)],
+        note: Annotated[str, Field(min_length=2, max_length=200, description="读法出处或理由（必填）")],
+        kind: Annotated[Literal["pinyin", "reading"], Field(
+            description="pinyin 多音字拼音标注 / reading 整词读法替换")] = "pinyin",
+        pinyin: Annotated[str, Field(max_length=200, description="kind=pinyin 时必填，如 chong2 gen1")] = "",
+        reading: Annotated[str, Field(max_length=200, description="kind=reading 时必填")] = "",
+        category: Annotated[str, Field(max_length=50)] = "AI 添加",
+    ) -> dict[str, Any]:
+        """加入发音词典，对所有文稿生效（已有片段需重新预处理或修改后才会应用）。
+        只收反复出现、模型又容易读错的词；常用词不要加。"""
+        error, pinyin_, reading_ = check_entry(word.strip(), kind, pinyin, reading)
+        if error:
+            raise ToolError(error)
+        with session_scope() as s:
+            if s.scalars(select(PronunciationEntry).where(PronunciationEntry.word == word.strip())).first():
+                raise ToolError(f"词典里已有「{word}」，可让用户在网页「发音词典」中修改")
+            s.add(PronunciationEntry(word=word.strip(), kind=kind, pinyin=pinyin_, reading=reading_,
+                                     category=category, note=note))
+            s.commit()
+        return {"ok": True, "word": word.strip(), "kind": kind, "pinyin": pinyin_, "reading": reading_}
+
+
+# ---- 挂载 -----------------------------------------------------------------
+class _TokenCache:
+    def __init__(self) -> None:
+        self.value: tuple[bool, str] | None = None
+
+    def get(self) -> tuple[bool, str]:
+        if self.value is None:
+            with session_scope() as s:
+                self.value = (app_settings.mcp_enabled(s), app_settings.mcp_token(s))
+        return self.value
+
+    def invalidate(self) -> None:
+        self.value = None
+
+
+token_cache = _TokenCache()
+
+
+class _AuthGate:
+    """令牌校验 + 拒绝浏览器跨站请求，通过后交给 MCP 的 ASGI 处理器。"""
+
+    def __init__(self, inner: Any) -> None:
+        self.inner = inner
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.inner(scope, receive, send)
+            return
+        headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
+        enabled, token = token_cache.get()
+        if not enabled:
+            await _send_json(send, 503, {"error": "MCP 接入已在 DubDesk 设置中关闭"})
+            return
+        if headers.get("origin"):
+            await _send_json(send, 403, {"error": "不接受浏览器网页发起的 MCP 请求"})
+            return
+        auth = headers.get("authorization", "")
+        given = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+        if not given or not secrets.compare_digest(given.encode(), token.encode()):
+            await _send_json(send, 401, {"error": "MCP 令牌无效：在 DubDesk 网页「设置 → AI 接入」查看"},
+                             [(b"www-authenticate", b"Bearer")])
+            return
+        await self.inner(scope, receive, send)
+
+
+async def _send_json(send: Any, status: int, payload: dict[str, Any], extra: list | None = None) -> None:
+    body = json.dumps(payload, ensure_ascii=False).encode()
+    await send({"type": "http.response.start", "status": status,
+                "headers": [(b"content-type", b"application/json; charset=utf-8"), *(extra or [])]})
+    await send({"type": "http.response.body", "body": body})
+
+
+def build_mcp() -> tuple[MCPServer, Route]:
+    """返回 MCP 服务和要加进 FastAPI 的路由。服务的 session_manager.run() 须在应用生命周期内运行。"""
+    for name in ("mcp", "mcp.server", "mcp.server.streamable_http", "mcp.server.streamable_http_manager"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+    srv = MCPServer(name="dubdesk", title="DubDesk AI 配音工作台", version=APP_VERSION, instructions=INSTRUCTIONS)
+    _register_tools(srv)
+    app = srv.streamable_http_app(
+        streamable_http_path=MCP_PATH, stateless_http=True, json_response=True,
+        # 局域网访问，Host 不固定；改为令牌 + 拒绝浏览器 Origin 防护
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+    )
+    route = next(r for r in app.routes if getattr(r, "path", None) == MCP_PATH)
+    return srv, Route(MCP_PATH, endpoint=_AuthGate(route.app), methods=["GET", "POST", "DELETE"])
+
+
+def snippet_for(client: str, url: str, token: str) -> dict[str, Any]:
+    """各 AI 客户端的配置写法（网页上一键复制）。"""
+    header = {"Authorization": f"Bearer {token}"}
+    if client == "claude-code":
+        return {"format": "shell", "text": f'claude mcp add --transport http dubdesk {url} --header "Authorization: Bearer {token}"'}
+    if client == "codex":
+        return {"format": "toml", "text": f'[mcp_servers.dubdesk]\nurl = "{url}"\nhttp_headers = {{ Authorization = "Bearer {token}" }}'}
+    if client == "opencode":
+        return {"format": "json", "text": json.dumps(
+            {"mcp": {"dubdesk": {"type": "remote", "url": url, "enabled": True, "headers": header}}}, indent=2)}
+    return {"format": "json", "text": json.dumps(
+        {"mcpServers": {"dubdesk": {"type": "streamableHttp", "url": url, "headers": header}}}, indent=2)}
+

@@ -25,14 +25,35 @@ def test_compare_reports_problems():
 
 def test_risk_hints():
     assert "调" in polyphones() and "的" not in polyphones()
-    hints = risk_hints("可控硅交流调压，单相电路，方程有重根，I C B O 与U B E", [{"word": "重根", "pinyin": "chong2 gen1"}])
+    hints = risk_hints("可控硅交流调压，方程有重根，I C B O 与U B E", [{"word": "重根", "pinyin": "chong2 gen1"}])
     kinds = [(h["kind"], h["text"]) for h in hints]
-    assert ("polyphone", "调") in kinds and ("polyphone", "相") in kinds
     assert ("dictionary", "重根") in kinds
     assert ("polyphone", "重") not in kinds  # 已由词典标注
     assert ("letters", "I C B O") in kinds
     assert not risk_hints("我们一起学习电路")  # 「一」「不」和词里的多音字不提示
     assert not risk_hints("长度为零")  # 「长度」是词，读音由词决定
+    assert not risk_hints("同学们好，有几个实数根呢？")  # 按上下文应读最常见读音：不提示
+
+
+def test_polyphone_hint_says_what_to_listen_for():
+    # 两种预测一致：明确说应读什么，给一个锁定选项（多音字和相邻的字组成词，只锁这一处）
+    [h] = [x for x in risk_hints("倒 T 型电阻网络") if x["kind"] == "polyphone"]
+    assert h["text"] == "倒" and h["pinyin"] == "dao4" and "这里应读 dào" in h["note"]
+    assert h["locks"] == [{"word": "倒", "pinyin": "dao4"}]
+    # 两种预测不一致：列出两种读音，各给一个锁定选项
+    [h] = [x for x in risk_hints("方程有两个相等的实数根，也就是重根") if x["kind"] == "polyphone"]
+    assert "chóng 或 zhòng" in h["note"]
+    assert h["locks"] == [{"word": "重根", "pinyin": "chong2 gen1"}, {"word": "重根", "pinyin": "zhong4 gen1"}]
+
+
+def test_reading_prediction():
+    from app.services.qc.reading import normalize, predict, tone_mark
+
+    r = predict("银行的行长")
+    assert [x.best for x in r] == ["yin2", "hang2", "de5", "hang2", "zhang3"]
+    assert r[1].in_phrase and predict("x的平方")[0].best is None
+    assert normalize("lu:4") == "lü4" and normalize("lv4") == "lü4" and normalize("ne") == "ne5"
+    assert tone_mark("chong2") == "chóng" and tone_mark("lü4") == "lǜ"
 
 
 class _FakeASR:
@@ -70,7 +91,8 @@ def test_generation_retries_failed_qc(client, monkeypatch):
     assert seg["current_audio"]["qc"]["asr"]["status"] == "pass"
     assert len(client.get(f"/api/v1/segments/{seg['id']}/versions").json()) == 2  # 两个版本都保留
     assert project["qc_summary"]["retried"] == 1
-    assert [h["text"] for h in seg["hints"]] == ["调"]
+    [hint] = seg["hints"]  # 「调压」应读较少见的 tiáo
+    assert hint["text"] == "调" and hint["pinyin"] == "tiao2" and hint["locks"][0] == {"word": "调压", "pinyin": "tiao2 ya1"}
 
 
 def test_generation_needs_review_and_ack(client, monkeypatch):

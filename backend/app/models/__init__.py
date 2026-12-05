@@ -59,6 +59,8 @@ class Project(Base):
     engine_id: Mapped[str | None] = mapped_column(String(50), nullable=True)
     # 学科决定 ∥、Ω 等符号的读法：general / math / electrical
     subject: Mapped[str] = mapped_column(String(20), default="general")
+    # 整体替换分段前的快照（最近几次），用于撤销 AI 或重新预处理的改动
+    segment_snapshots: Mapped[list[Any]] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
@@ -176,3 +178,13 @@ class PronunciationEntry(Base):
     note: Mapped[str] = mapped_column(Text, default="")
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     priority: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class AppSetting(Base):
+    """可在网页上修改的设置（键值对），优先于 .env 中的同名配置。"""
+
+    __tablename__ = "app_settings"
+
+    key: Mapped[str] = mapped_column(String(100), primary_key=True)
+    value: Mapped[Any] = mapped_column(JSON, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)

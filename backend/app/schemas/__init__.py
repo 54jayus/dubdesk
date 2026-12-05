@@ -252,6 +252,8 @@ class RiskHint(BaseModel):
     end: int
     text: str
     note: str
+    pinyin: str | None = None  # 多音字：最可能的读音
+    locks: list[Pronunciation] = Field(default_factory=list)  # 多音字：一键锁定读音的候选（片段级标注）
 
 
 class QCSummary(BaseModel):
@@ -327,8 +329,15 @@ class ProjectSummary(ORM):
     done_count: int = 0
 
 
+class SnapshotInfo(BaseModel):
+    created_at: str
+    source: str
+    segment_count: int
+
+
 class ProjectOut(ProjectSummary):
     original_text: str
+    snapshots: list[SnapshotInfo] = Field(default_factory=list)
     qc_summary: QCSummary = Field(default_factory=QCSummary)
     segments: list[SegmentOut]
 
