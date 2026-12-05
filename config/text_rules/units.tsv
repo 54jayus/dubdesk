@@ -1,0 +1,99 @@
+# 单位读法表：写法<TAB>读法<TAB>类型<TAB>来源
+# 类型 multi：数字后直接转换；single：单字母单位，只在非算式上下文转换（3m 也可能是 3 乘 m）。匹配区分大小写（mV 与 MV 不同）。
+# 读法按国家标准 GB 3100《国际单位制及其应用》、GB 3102.5《电学和磁学的量和单位》的单位名称，方括号内可省略的字省略（欧［姆］→欧，赫［兹］读作赫兹为通行读法）。
+# wetext = WeTextProcessing（Apache-2.0，https://github.com/wenet-e2e/WeTextProcessing）tn/chinese/data/measure/units_en.tsv；本文件对其做了修改：按国际单位大小写整理、与 GB 3100 名称核对并补充单位。见 THIRD_PARTY_NOTICES.md。
+# 改动前须查证并更新来源。
+km/h	千米每小时	multi	GB 3100/3102.5
+m/s	米每秒	multi	GB 3100/3102.5
+kWh	千瓦时	multi	GB 3100/3102.5
+km²	平方千米	multi	GB 3100/3102.5
+dm²	平方分米	multi	GB 3100/3102.5
+cm²	平方厘米	multi	GB 3100/3102.5
+mm²	平方毫米	multi	GB 3100/3102.5
+m²	平方米	multi	GB 3100/3102.5
+dm³	立方分米	multi	GB 3100/3102.5
+cm³	立方厘米	multi	GB 3100/3102.5
+mm³	立方毫米	multi	GB 3100/3102.5
+m³	立方米	multi	GB 3100/3102.5
+km	千米	multi	GB 3100/3102.5
+dm	分米	multi	GB 3100/3102.5
+cm	厘米	multi	GB 3100/3102.5
+mm	毫米	multi	GB 3100/3102.5
+kg	千克	multi	GB 3100/3102.5
+mg	毫克	multi	GB 3100/3102.5
+mL	毫升	multi	GB 3100/3102.5
+ml	毫升	multi	GB 3100/3102.5
+min	分钟	multi	GB 3100/3102.5
+kW	千瓦	multi	GB 3100/3102.5
+°C	摄氏度	multi	GB 3100/3102.5
+℃	摄氏度	multi	GB 3100/3102.5
+°	度	multi	GB 3100/3102.5
+kVA	千伏安	multi	GB 3100/3102.5
+kvar	千乏	multi	GB 3100 附录（无功功率单位 乏 var）
+kV	千伏	multi	GB 3100/3102.5
+mV	毫伏	multi	GB 3100/3102.5
+μV	微伏	multi	GB 3100/3102.5
+mA	毫安	multi	GB 3100/3102.5
+μA	微安	multi	GB 3100/3102.5
+mW	毫瓦	multi	GB 3100/3102.5
+VA	伏安	multi	GB 3100/3102.5
+MΩ	兆欧	multi	GB 3100/3102.5
+kΩ	千欧	multi	GB 3100/3102.5
+Ω	欧	multi	GB 3100/3102.5
+MHz	兆赫兹	multi	GB 3100/3102.5
+kHz	千赫兹	multi	GB 3100/3102.5
+Hz	赫兹	multi	GB 3100/3102.5
+dB	分贝	multi	GB 3102.7 / 通用（分贝）
+μF	微法	multi	GB 3100/3102.5
+nF	纳法	multi	GB 3100/3102.5
+pF	皮法	multi	GB 3100/3102.5
+mH	毫亨	multi	GB 3100/3102.5
+bar	巴	multi	wetext
+Pa	帕	multi	wetext
+kPa	千帕	multi	wetext
+MPa	兆帕	multi	wetext
+GPa	吉帕	multi	wetext
+GHz	吉赫兹	multi	wetext
+GW	吉瓦	multi	wetext
+GWh	吉瓦时	multi	wetext
+kbps	千比特每秒	multi	wetext
+Mbps	兆比特每秒	multi	wetext
+GB	吉字节	multi	wetext
+TB	太字节	multi	wetext
+mol	摩尔	multi	wetext
+ms	毫秒	multi	wetext
+ns	纳秒	multi	wetext
+ps	皮秒	multi	wetext
+μs	微秒	multi	wetext
+nm	纳米	multi	wetext
+μm	微米	multi	wetext
+μg	微克	multi	wetext
+ng	纳克	multi	wetext
+rad	弧度	multi	wetext
+rpm	转每分	multi	wetext
+ft	英尺	multi	wetext
+mi	英里	multi	wetext
+yd	码	multi	wetext
+oz	盎司	multi	wetext
+lb	磅	multi	wetext
+lbs	磅	multi	wetext
+kcal	千卡	multi	wetext
+ha	公顷	multi	wetext
+°F	华氏度	multi	wetext
+℉	华氏度	multi	wetext
+Gy	戈瑞	multi	wetext
+Sv	希沃特	multi	wetext
+amu	原子质量单位	multi	wetext
+mph	英里每小时	multi	wetext
+m	米	single	GB 3100/3102.5
+g	克	single	GB 3100/3102.5
+s	秒	single	GB 3100/3102.5
+h	小时	single	GB 3100/3102.5
+L	升	single	GB 3100/3102.5
+V	伏	single	GB 3100/3102.5
+A	安	single	GB 3100/3102.5
+W	瓦	single	GB 3100/3102.5
+KHz	千赫兹	multi	常见误写（标准写法为小写 k），读法同标准单位
+KΩ	千欧	multi	常见误写（标准写法为小写 k），读法同标准单位
+KV	千伏	multi	常见误写（标准写法为小写 k），读法同标准单位
+KW	千瓦	multi	常见误写（标准写法为小写 k），读法同标准单位

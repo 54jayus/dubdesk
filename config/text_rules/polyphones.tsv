@@ -1,0 +1,156 @@
+# 多音字提示表：两种以上读音都常见的字。由 scripts/build_polyphones.py 生成，不要手改。
+# 来源：CPP 数据集（g2pM，Apache-2.0，Copyright Kakao Brain，https://github.com/kakaobrain/g2pM）。本文件是派生数据：各读音在标注例句中的占比，不含原始例句。见 THIRD_PARTY_NOTICES.md。
+# 条件：例句不少于 20 句，第二常见读音不少于 10%。
+字	读音分布
+丧	sang4:69% sang1:31%
+丽	li4:79% li2:21%
+乐	yue4:53% le4:47%
+什	shi2:81% shen2:19%
+仇	chou2:89% qiu2:11%
+仔	zai3:74% zi3:26%
+伺	si4:87% ci4:13%
+侗	dong4:78% tong2:22%
+供	gong1:89% gong4:11%
+俟	si4:84% qi2:16%
+倒	dao3:70% dao4:30%
+假	jia3:72% jia4:28%
+僮	tong2:57% zhuang4:43%
+冠	guan4:82% guan1:18%
+几	ji3:80% ji1:20%
+切	qie4:54% qie1:46%
+刨	bao4:52% pao2:48%
+刹	cha4:76% sha1:24%
+削	xue1:85% xiao1:15%
+剥	bo1:88% bao1:12%
+劲	jing4:57% jin4:43%
+卜	bu3:90% bo5:10%
+卷	juan4:67% juan3:33%
+厦	sha4:52% xia4:48%
+句	ju4:71% gou1:29%
+吐	tu3:87% tu4:13%
+吒	zha1:58% zha4:42%
+吓	xia4:64% he4:36%
+吗	ma5:85% ma3:15%
+吧	ba1:62% ba5:38%
+呗	bai4:62% bei5:38%
+呢	ne5:88% ni2:12%
+咯	luo4:55% ge1:43% lo5:2%
+咽	yan1:78% yan4:18% ye4:5%
+哄	hong1:42% hong3:42% hong4:17%
+哟	yo5:84% yo1:16%
+哦	o4:79% o5:19% o2:2%
+啊	a5:83% a4:14% a1:3%
+啦	la1:73% la5:27%
+嚓	ca1:55% cha1:45%
+圜	huan2:60% yuan2:40%
+坊	fang1:79% fang2:21%
+垛	duo3:85% duo4:15%
+处	chu4:71% chu3:29%
+奔	ben1:61% ben4:39%
+好	hao3:89% hao4:11%
+姥	lao3:60% mu3:40%
+媛	yuan2:88% yuan4:12%
+子	zi3:78% zi5:22%
+宿	su4:84% xiu4:15%
+将	jiang1:83% jiang4:17%
+少	shao3:67% shao4:33%
+尽	jin3:60% jin4:40%
+峒	tong2:78% dong4:22%
+差	cha1:75% cha4:19% chai1:6%
+幢	zhuang4:79% chuang2:21%
+干	gan1:52% gan4:48%
+应	ying4:82% ying1:18%
+弄	nong4:72% long4:28%
+弹	dan4:79% tan2:21%
+得	de2:86% de5:14%
+悄	qiao1:84% qiao3:16%
+扒	pa2:59% ba1:41%
+扛	kang2:88% gang1:12%
+抡	lun2:79% lun1:21%
+拗	niu4:88% ao4:12%
+拧	ning3:83% ning2:17%
+挑	tiao3:78% tiao1:22%
+挣	zheng1:61% zheng4:39%
+挨	ai1:56% ai2:44%
+揣	chuai3:58% chuai1:42%
+撇	pie3:56% pie1:44%
+擂	lei4:61% lei2:39%
+攒	cuan2:68% zan3:32%
+散	san4:82% san3:18%
+晕	yun1:63% yun4:37%
+曲	qu3:83% qu1:17%
+更	geng4:72% geng1:28%
+朴	pu3:50% piao2:50%
+杆	gan1:72% gan3:28%
+柏	bo2:77% bai3:23%
+桔	ju2:66% jie2:34%
+槛	kan3:90% jian4:10%
+樘	cheng3:71% tang2:29%
+氓	mang2:80% meng2:20%
+汗	han4:54% han2:46%
+泊	po1:53% bo2:47%
+泷	long2:86% shuang1:14%
+涌	yong3:88% chong1:12%
+漂	piao1:68% piao4:24% piao3:8%
+燕	yan1:51% yan4:49%
+牟	mu4:59% mou2:41%
+率	lv4:62% shuai4:38%
+畜	chu4:59% xu4:41%
+番	fan1:86% pan1:14%
+相	xiang1:83% xiang4:17%
+磨	mo2:81% mo4:19%
+秘	mi4:89% bi4:11%
+答	da2:90% da1:10%
+簸	bo3:69% bo4:31%
+糊	hu2:76% hu4:24%
+累	lei3:74% lei2:14% lei4:12%
+缝	feng4:68% feng2:32%
+缪	miu4:80% miao4:18% mou2:1%
+翘	qiao4:83% qiao2:17%
+肖	xiao1:76% xiao4:24%
+肚	du4:83% du3:17%
+膀	bang3:69% pang2:31%
+臊	sao4:80% sao1:20%
+芾	fu2:87% fei4:13%
+苕	tiao2:89% shao2:11%
+茜	qian4:66% xi1:34%
+荠	qi2:89% ji4:11%
+莎	sha1:80% suo1:20%
+莘	shen1:57% xin1:43%
+葛	ge3:89% ge2:11%
+蒙	meng2:52% meng3:48%
+蔚	wei4:79% yu4:21%
+薄	bo2:65% bao2:32% bo4:4%
+藉	jie4:77% ji2:23%
+藏	zang4:66% cang2:34%
+蚌	beng4:57% bang4:43%
+蜇	zhe2:71% zhe1:29%
+裨	pi2:84% bi4:16%
+覃	tan2:54% qin2:46%
+角	jiao3:58% jue2:42%
+调	diao4:72% tiao2:28%
+豁	huo4:72% huo1:28%
+轧	zha2:75% ya4:24% ga2:1%
+转	zhuan3:82% zhuan4:18%
+载	zai4:85% zai3:15%
+辟	pi4:79% bi4:21%
+过	guo4:90% guo5:10%
+迤	yi3:83% yi2:17%
+都	dou1:74% du1:26%
+酊	ding1:71% ding3:29%
+重	zhong4:63% chong2:37%
+钉	ding1:71% ding4:29%
+钻	zuan4:78% zuan1:22%
+铣	xian3:71% xi3:29%
+铺	pu4:51% pu1:49%
+镝	di1:62% di2:38%
+长	zhang3:60% chang2:40%
+闷	men4:76% men1:24%
+阙	que4:76% que1:24%
+降	jiang4:77% xiang2:23%
+隽	jun4:80% juan4:20%
+难	nan2:63% nan4:37%
+靡	mi3:50% mi2:50%
+颉	jie2:51% xie2:49%
+鬲	li4:65% ge2:35%
+鲜	xian3:76% xian1:24%

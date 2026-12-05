@@ -1,0 +1,29 @@
+# 运行时数据与模型权重
+storage/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# 环境与密钥
+.env
+.env.*
+!.env.example
+
+# Web 客户端
+node_modules/
+frontend/dist/
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
+.claude/
+
+# 本地回归集（取自自己的真实文稿，不公开）
+backend/tests/data/golden_local*.tsv

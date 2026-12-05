@@ -1,0 +1,33 @@
+import { createRouter, createWebHashHistory } from 'vue-router'
+import { api } from './api/client'
+
+// 使用 hash 路由：服务端只需托管静态文件，无需回退配置
+export const router = createRouter({
+  history: createWebHashHistory(),
+  routes: [
+    { path: '/', redirect: '/projects' },
+    { path: '/login', name: 'login', component: () => import('./pages/LoginPage.vue') },
+    { path: '/projects', name: 'projects', component: () => import('./pages/ProjectsPage.vue') },
+    { path: '/projects/:id', name: 'project', component: () => import('./pages/ProjectEditor.vue'), props: (r) => ({ id: Number(r.params.id) }) },
+    { path: '/voices', name: 'voices', component: () => import('./pages/VoicesPage.vue') },
+    { path: '/dictionary', name: 'dictionary', component: () => import('./pages/DictionaryPage.vue') },
+    { path: '/system', name: 'system', component: () => import('./pages/SystemPage.vue') },
+  ],
+})
+
+let checked = false
+router.beforeEach(async (to) => {
+  if (to.name === 'login' || checked) return true
+  try {
+    const s = await api.authStatus()
+    if (!s.authenticated) return { name: 'login', query: { next: to.fullPath } }
+    checked = true
+  } catch {
+    /* 服务端不可达时照常进入，由页面显示错误 */
+  }
+  return true
+})
+
+export function resetAuthCheck() {
+  checked = false
+}

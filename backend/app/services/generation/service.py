@@ -1,0 +1,199 @@
+"""单段合成：选参考片段 → 缓存 → 调引擎 → 降级处理 → 后处理 → 保存版本。"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings
+from app.engines.base import EngineCapabilities, Pronunciation, SynthesisRequest
+from app.engines.registry import get_manager
+from app.models import Job, JobItem, Project, Segment, SegmentAudio, Voice, VoiceReference
+from app.services.audio import processing
+from app.services.qc.check import run_checks, score
+
+
+class GenerationError(RuntimeError):
+    pass
+
+
+def storage_path(settings: Settings, rel: str) -> Path:
+    return settings.storage_dir / rel
+
+
+def _style_reference(voice: Voice, style: str) -> VoiceReference | None:
+    same_style = [r for r in voice.references if r.style == style]
+    if not same_style:
+        return None
+    return next((r for r in same_style if r.is_default), same_style[0])
+
+
+def pick_references(
+    voice: Voice | None, style: str, caps: EngineCapabilities
+) -> tuple[VoiceReference | None, VoiceReference | None]:
+    """返回 (音色参考, 情绪参考)。
+
+    - 可分离音色与情绪的引擎：音色用默认片段，情绪用风格匹配的片段；
+    - 只能靠参考音频控制语气的引擎：直接用风格匹配的片段；
+    - 其余：用默认片段。
+    """
+    if voice is None or not voice.references:
+        return None, None
+    refs = voice.references
+    default = next((r for r in refs if r.is_default), refs[0])
+    if caps.separate_emotion_reference:
+        emo = _style_reference(voice, style)
+        return default, emo if emo and emo.id != default.id else None
+    if caps.emotion_control == "reference":
+        return _style_reference(voice, style) or default, None
+    return default, None
+
+
+def compute_cache_key(
+    engine_id: str, engine_version: str, ref: VoiceReference | None, seg: Segment, apply_speed: bool,
+    emo_ref: VoiceReference | None = None,
+) -> str:
+    payload = {
+        "engine": [engine_id, engine_version],
+        "ref": ref.id if ref else None,
+        "emo_ref": emo_ref.id if emo_ref else None,
+        "ref_text": ref.transcript if ref else None,
+        "text": seg.text,
+        "style": seg.style,
+        "emotion": seg.emotion,
+        "speed": round(seg.speed, 3),
+        "post_speed": apply_speed,
+        "pron": seg.pronunciations,
+    }
+    return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+@dataclass
+class SynthesisOutcome:
+    audio: SegmentAudio
+    cached: bool
+
+
+def synthesize_segment(session: Session, settings: Settings, segment: Segment, force: bool = False) -> SynthesisOutcome:
+    project: Project = segment.project
+    engine_id = project.engine_id or settings.default_engine
+    manager = get_manager()
+    try:
+        engine = manager.get(engine_id)
+    except KeyError as e:
+        raise GenerationError(str(e)) from e
+    caps = engine.capabilities()
+
+    voice = session.get(Voice, project.voice_id) if project.voice_id else None
+    ref, emo_ref = pick_references(voice, segment.style, caps)
+    if caps.requires_reference and ref is None:
+        raise GenerationError("该引擎需要参考音频，请先为文稿选择音色并上传参考片段")
+    if caps.requires_reference_text and ref is not None and not ref.transcript.strip():
+        raise GenerationError("该引擎需要参考音频的逐字稿")
+
+    apply_speed = (not caps.speed_control) and abs(segment.speed - 1.0) >= 0.01
+    key = compute_cache_key(engine.id, engine.version, ref, segment, apply_speed, emo_ref)
+
+    if not force:
+        cached = [
+            a for a in session.scalars(
+                select(SegmentAudio).where(SegmentAudio.segment_id == segment.id, SegmentAudio.cache_key == key)
+            ).all()
+            if storage_path(settings, a.processed_path).exists()
+        ]
+        if cached:
+            best = min(reversed(cached), key=lambda a: score(a.qc))
+            if segment.current_audio_id != best.id:
+                segment.qc_ack = False
+            segment.current_audio_id = best.id
+            segment.status = "done"
+            return SynthesisOutcome(best, True)
+
+    seed = session.scalar(
+        select(func.count()).select_from(SegmentAudio).where(SegmentAudio.segment_id == segment.id)
+    ) or 0
+
+    engine = manager.acquire(engine_id)
+    req = SynthesisRequest(
+        text=segment.text,
+        reference_audio=storage_path(settings, ref.audio_path) if ref else None,
+        reference_text=ref.transcript if ref else None,
+        emotion_reference_audio=storage_path(settings, emo_ref.audio_path) if emo_ref else None,
+        speed=segment.speed if caps.speed_control else 1.0,
+        style=segment.style,
+        emotion=segment.emotion,
+        pronunciations=[Pronunciation(p["word"], p["pinyin"]) for p in segment.pronunciations or []],
+        seed=seed,
+    )
+    audio = _synthesize_once(session, settings, segment, engine, req, key, apply_speed, ref)
+    if settings.qc_auto_retry and audio.qc.get("status") == "fail":
+        # 未通过质检：换一个随机种子再合成一次，保留更好的版本（两个版本都留在历史里）
+        req.seed = seed + 1
+        retry = _synthesize_once(session, settings, segment, engine, req, key, apply_speed, ref)
+        audio = min((audio, retry), key=lambda a: score(a.qc))
+        audio.qc = {**audio.qc, "retried": True}
+    segment.current_audio_id = audio.id
+    segment.qc_ack = False
+    segment.status = "done"
+    return SynthesisOutcome(audio, False)
+
+
+def _synthesize_once(
+    session: Session, settings: Settings, segment: Segment, engine, req: SynthesisRequest,  # noqa: ANN001
+    key: str, apply_speed: bool, ref: VoiceReference | None,
+) -> SegmentAudio:
+    t0 = time.perf_counter()
+    result = engine.synthesize(req)
+    synth_seconds = round(time.perf_counter() - t0, 3)
+    get_manager().touch(engine.id)
+
+    rel_dir = Path("audio") / f"p{segment.project.id}" / f"s{segment.id}"
+    name = uuid.uuid4().hex[:12]
+    raw_rel = (rel_dir / f"{name}_raw.wav").as_posix()
+    proc_rel = (rel_dir / f"{name}.wav").as_posix()
+    processing.write_wav(storage_path(settings, raw_rel), result.audio, result.sample_rate)
+
+    processed = processing.postprocess(
+        result.audio, result.sample_rate, speed=segment.speed, apply_speed=apply_speed,
+        target_lufs=settings.target_lufs, peak_dbfs=settings.peak_dbfs,
+    )
+    processing.write_wav(storage_path(settings, proc_rel), processed, result.sample_rate)
+
+    qc, warnings = run_checks(segment.text, processed, result.sample_rate, storage_path(settings, proc_rel))
+    if segment.pronunciations and not result.applied.get("pinyin", False):
+        words = "、".join(p["word"] for p in segment.pronunciations)
+        warnings.append(f"当前引擎不支持读音控制，请试听确认：{words}")
+
+    applied = dict(result.applied)
+    if apply_speed:
+        applied["speed_post"] = True
+    audio = SegmentAudio(
+        segment_id=segment.id, cache_key=key, engine_id=engine.id, engine_version=engine.version,
+        reference_id=ref.id if ref else None, seed=req.seed, synth_text=result.synth_text or segment.text,
+        raw_path=raw_rel, processed_path=proc_rel, duration=len(processed) / result.sample_rate,
+        applied=applied, warnings=warnings, qc=qc, synth_seconds=synth_seconds,
+    )
+    session.add(audio)
+    session.flush()
+    return audio
+
+
+def create_job(session: Session, project: Project, segment_ids: list[int] | None, force: bool) -> Job:
+    segs = [s for s in project.segments if segment_ids is None or s.id in segment_ids]
+    if not segs:
+        raise GenerationError("没有可生成的片段")
+    job = Job(project_id=project.id, status="queued", force=force, total=len(segs))
+    session.add(job)
+    session.flush()
+    for s in segs:
+        session.add(JobItem(job_id=job.id, segment_id=s.id, status="queued"))
+        s.status = "queued"
+    session.commit()
+    return job

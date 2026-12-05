@@ -1,0 +1,93 @@
+from __future__ import annotations
+
+import logging
+import threading
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from app.api import audio, dictionary, projects, system, text, voices
+from app.core.config import APP_VERSION, get_settings
+from app.core.db import init_engine, session_scope
+from app.engines.registry import get_manager, init_manager
+from app.services.dictionary import seed_if_empty
+from app.services.maintenance import Maintenance
+from app.services.monitor import recent_errors
+from app.services.qc import asr
+from app.workers.generation import init_worker
+
+log = logging.getLogger("app")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    settings = get_settings()
+    settings.ensure_dirs()
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        handlers=[
+            logging.StreamHandler(),
+            logging.FileHandler(settings.storage_dir / "logs" / "server.log", encoding="utf-8"),
+        ],
+    )
+    if recent_errors not in logging.getLogger().handlers:
+        logging.getLogger().addHandler(recent_errors)
+    init_engine(settings.db_path)
+    with session_scope() as s:
+        seed_if_empty(s, settings.pronunciation_seed)
+    manager = init_manager(settings.engine_ids)
+    if settings.default_engine not in manager.ids():
+        log.warning("默认引擎 %s 未启用", settings.default_engine)
+    worker = init_worker(settings)
+    maintenance = Maintenance(settings)
+    if settings.start_worker:
+        worker.start()
+        maintenance.start()
+    if settings.preload_engine and settings.default_engine in manager.ids():
+
+        def _preload() -> None:
+            try:
+                manager.acquire(settings.default_engine)
+            except Exception:  # noqa: BLE001
+                log.exception("预加载引擎 %s 失败", settings.default_engine)
+
+        threading.Thread(target=_preload, name="engine-preload", daemon=True).start()
+    if not settings.app_access_token:
+        log.warning("未设置 APP_ACCESS_TOKEN，接口不鉴权，仅适合本机开发")
+    yield
+    maintenance.stop()
+    worker.stop()
+    get_manager().unload_all()  # 结束模型子进程，释放显存
+    asr.shutdown()
+
+
+def create_app() -> FastAPI:
+    settings = get_settings()
+    app = FastAPI(title="DubDesk", version=APP_VERSION, lifespan=lifespan)
+
+    api_prefix = "/api/v1"
+    for module in (system, voices, text, projects, dictionary, audio):
+        app.include_router(module.router, prefix=api_prefix)
+
+    @app.exception_handler(RuntimeError)
+    async def runtime_error(_request, exc: RuntimeError):  # noqa: ANN001
+        log.exception("未处理的错误")
+        return JSONResponse(status_code=500, content={"detail": str(exc)})
+
+    if settings.frontend_dist.is_dir():
+        app.mount("/", StaticFiles(directory=settings.frontend_dist, html=True), name="web")
+    else:
+
+        @app.get("/", include_in_schema=False)
+        def index() -> JSONResponse:
+            return JSONResponse(
+                {"message": "Web 客户端尚未构建：在 frontend 目录运行 npm run build。API 文档见 /docs"}
+            )
+
+    return app
+
+
+app = create_app()

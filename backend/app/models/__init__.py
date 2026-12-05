@@ -1,0 +1,178 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.core.db import Base
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+class Voice(Base):
+    __tablename__ = "voices"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(100))
+    description: Mapped[str] = mapped_column(Text, default="")
+    engine_id: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    default_speed: Mapped[float] = mapped_column(Float, default=1.0)
+    consent_note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    references: Mapped[list[VoiceReference]] = relationship(
+        back_populates="voice", cascade="all, delete-orphan", order_by="VoiceReference.id"
+    )
+
+
+class VoiceReference(Base):
+    __tablename__ = "voice_references"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    voice_id: Mapped[int] = mapped_column(ForeignKey("voices.id", ondelete="CASCADE"))
+    audio_path: Mapped[str] = mapped_column(String(500))
+    transcript: Mapped[str] = mapped_column(Text, default="")
+    style: Mapped[str] = mapped_column(String(30), default="explanation")
+    duration: Mapped[float] = mapped_column(Float, default=0.0)
+    sample_rate: Mapped[int] = mapped_column(Integer, default=0)
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False)
+    warnings: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    voice: Mapped[Voice] = relationship(back_populates="references")
+
+
+class Project(Base):
+    __tablename__ = "projects"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    title: Mapped[str] = mapped_column(String(200))
+    original_text: Mapped[str] = mapped_column(Text, default="")
+    mode: Mapped[str] = mapped_column(String(20), default="conservative")
+    voice_id: Mapped[int | None] = mapped_column(
+        ForeignKey("voices.id", ondelete="SET NULL"), nullable=True
+    )
+    engine_id: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    # 学科决定 ∥、Ω 等符号的读法：general / math / electrical
+    subject: Mapped[str] = mapped_column(String(20), default="general")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+    segments: Mapped[list[Segment]] = relationship(
+        back_populates="project", cascade="all, delete-orphan", order_by="Segment.idx"
+    )
+
+
+class Segment(Base):
+    __tablename__ = "segments"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
+    idx: Mapped[int] = mapped_column(Integer)
+    text: Mapped[str] = mapped_column(Text)
+    source_text: Mapped[str] = mapped_column(Text, default="")
+    style: Mapped[str] = mapped_column(String(30), default="explanation")
+    emotion: Mapped[str] = mapped_column(String(30), default="calm")
+    speed: Mapped[float] = mapped_column(Float, default=1.0)
+    pause_after_ms: Mapped[int] = mapped_column(Integer, default=500)
+    pronunciations: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    warnings: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    status: Mapped[str] = mapped_column(String(20), default="pending")
+    current_audio_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # 人工已确认当前版本没问题（换版本或重新生成后清除）
+    qc_ack: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    project: Mapped[Project] = relationship(back_populates="segments")
+    audios: Mapped[list[SegmentAudio]] = relationship(
+        back_populates="segment", cascade="all, delete-orphan", order_by="SegmentAudio.id"
+    )
+
+
+class SegmentAudio(Base):
+    __tablename__ = "segment_audios"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    segment_id: Mapped[int] = mapped_column(ForeignKey("segments.id", ondelete="CASCADE"))
+    cache_key: Mapped[str] = mapped_column(String(64), index=True)
+    engine_id: Mapped[str] = mapped_column(String(50))
+    engine_version: Mapped[str] = mapped_column(String(50), default="")
+    reference_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    seed: Mapped[int] = mapped_column(Integer, default=0)
+    synth_text: Mapped[str] = mapped_column(Text, default="")
+    raw_path: Mapped[str] = mapped_column(String(500))
+    processed_path: Mapped[str] = mapped_column(String(500))
+    duration: Mapped[float] = mapped_column(Float, default=0.0)
+    applied: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    warnings: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    # 自动质检结果，见 services/qc/check.py
+    qc: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    synth_seconds: Mapped[float] = mapped_column(Float, default=0.0)  # 引擎合成耗时（不含加载模型）
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    segment: Mapped[Segment] = relationship(back_populates="audios")
+
+
+class Job(Base):
+    __tablename__ = "jobs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
+    status: Mapped[str] = mapped_column(String(20), default="queued")
+    force: Mapped[bool] = mapped_column(Boolean, default=False)
+    total: Mapped[int] = mapped_column(Integer, default=0)
+    done: Mapped[int] = mapped_column(Integer, default=0)
+    failed: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    items: Mapped[list[JobItem]] = relationship(
+        back_populates="job", cascade="all, delete-orphan", order_by="JobItem.id"
+    )
+
+    @property
+    def eta_seconds(self) -> float | None:
+        """按已完成片段的平均用时估算剩余时间；缓存命中（几乎不耗时）的片段不计入平均。"""
+        if self.status not in ("queued", "running"):
+            return None
+        timed = [i.elapsed for i in self.items if i.status == "done" and i.elapsed >= 0.5]
+        remaining = sum(1 for i in self.items if i.status in ("queued", "running"))
+        if not timed or not remaining:
+            return None
+        return round(sum(timed) / len(timed) * remaining, 1)
+
+
+class JobItem(Base):
+    __tablename__ = "job_items"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"))
+    segment_id: Mapped[int] = mapped_column(ForeignKey("segments.id", ondelete="CASCADE"))
+    status: Mapped[str] = mapped_column(String(20), default="queued")
+    error: Mapped[str] = mapped_column(Text, default="")
+    audio_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    elapsed: Mapped[float] = mapped_column(Float, default=0.0)  # 本片段用时（含质检与重试）
+
+    job: Mapped[Job] = relationship(back_populates="items")
+
+
+class PronunciationEntry(Base):
+    __tablename__ = "pronunciation_entries"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    word: Mapped[str] = mapped_column(String(50), unique=True)
+    # pinyin：多音字拼音标注；reading：整词读法替换（如 HOLD → hold）
+    kind: Mapped[str] = mapped_column(String(10), default="pinyin")
+    pinyin: Mapped[str] = mapped_column(String(200), default="")
+    reading: Mapped[str] = mapped_column(String(200), default="")
+    category: Mapped[str] = mapped_column(String(50), default="通用")
+    note: Mapped[str] = mapped_column(Text, default="")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    priority: Mapped[int] = mapped_column(Integer, default=0)

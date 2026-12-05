@@ -1,0 +1,231 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { api, errorMessage, QC_LABELS, STATUS_LABELS, STYLE_LABELS, type Segment, type SegmentAudio, type SegmentPatch, type Style } from '../api/client'
+
+const props = defineProps<{ segment: Segment; locked: boolean; pinyinSupported: boolean }>()
+const emit = defineEmits<{ updated: [Segment]; regenerate: [Segment]; error: [string] }>()
+
+const STYLE_EMOTION: Record<string, string> = {
+  explanation: 'calm', question: 'curious', emphasis: 'emphatic', example: 'friendly', reasoning: 'steady', summary: 'confident',
+}
+
+const draft = ref('')
+const saving = ref(false)
+const showVersions = ref(false)
+const versions = ref<SegmentAudio[]>([])
+const addingPron = ref(false)
+const pronWord = ref('')
+const pronPinyin = ref('')
+
+watch(
+  () => props.segment,
+  (s) => {
+    draft.value = s.source_text || s.text
+  },
+  { immediate: true },
+)
+
+const spokenDiffers = computed(() => props.segment.text !== (props.segment.source_text || props.segment.text))
+interface QCDiff { type: 'missing' | 'extra' | 'changed'; start: number; end: number; expected: string; heard: string }
+interface Piece { text: string; cls: string; title: string }
+
+const asr = computed(() => (props.segment.current_audio?.qc?.asr ?? null) as null | { status: string; text: string; diffs: QCDiff[] })
+const diffs = computed(() => asr.value?.diffs ?? [])
+
+const DIFF_NOTES: Record<string, string> = { missing: '没读出来', changed: '读成了', extra: '多读了' }
+
+/** 朗读文本按字切开，标出风险提示（下划线）和 ASR 差异（红底） */
+const pieces = computed<Piece[]>(() => {
+  const text = props.segment.text
+  const marks = Array.from(text, () => ({ cls: new Set<string>(), notes: [] as string[] }))
+  for (const h of props.segment.hints ?? []) {
+    for (let i = h.start; i < h.end && i < text.length; i++) {
+      marks[i].cls.add(`hint-${h.kind}`)
+      marks[i].notes.push(h.note)
+    }
+  }
+  const extras = new Map<number, string>()
+  for (const d of diffs.value) {
+    if (d.type === 'extra') {
+      extras.set(d.start, (extras.get(d.start) ?? '') + d.heard)
+      continue
+    }
+    for (let i = d.start; i < d.end && i < text.length; i++) {
+      marks[i].cls.add('diff')
+      marks[i].notes.push(d.type === 'changed' ? `听到「${d.heard}」` : DIFF_NOTES[d.type])
+    }
+  }
+  const out: Piece[] = []
+  for (let i = 0; i <= text.length; i++) {
+    const extra = extras.get(i)
+    if (extra) out.push({ text: `+${extra}`, cls: 'diff extra', title: `多读了「${extra}」` })
+    if (i === text.length) break
+    const cls = [...marks[i].cls].sort().join(' ')
+    const title = [...new Set(marks[i].notes)].join('\n')
+    const last = out[out.length - 1]
+    if (last && last.cls === cls && last.title === title) last.text += text[i]
+    else out.push({ text: text[i], cls, title })
+  }
+  return out
+})
+
+const showSpoken = computed(() => spokenDiffers.value || (props.segment.hints?.length ?? 0) > 0 || diffs.value.length > 0)
+
+const allWarnings = computed(() => [...props.segment.warnings, ...(props.segment.current_audio?.warnings ?? [])])
+
+async function patch(body: SegmentPatch) {
+  saving.value = true
+  try {
+    emit('updated', await api.segments.update(props.segment.id, body))
+  } catch (e) {
+    emit('error', errorMessage(e))
+  } finally {
+    saving.value = false
+  }
+}
+
+function saveText() {
+  const t = draft.value.trim()
+  if (!t || t === (props.segment.source_text || props.segment.text)) return
+  patch({ text: t, renormalize: true })
+}
+
+function setStyle(e: Event) {
+  const style = (e.target as HTMLSelectElement).value as Style
+  patch({ style, emotion: STYLE_EMOTION[style] })
+}
+
+function removePron(word: string) {
+  patch({ pronunciations: props.segment.pronunciations.filter((p) => p.word !== word) })
+}
+
+function addPron() {
+  const word = pronWord.value.trim()
+  const pinyin = pronPinyin.value.trim()
+  if (!word || !pinyin) return
+  const rest = props.segment.pronunciations.filter((p) => p.word !== word)
+  patch({ pronunciations: [...rest, { word, pinyin }] })
+  addingPron.value = false
+  pronWord.value = ''
+  pronPinyin.value = ''
+}
+
+async function toggleVersions() {
+  showVersions.value = !showVersions.value
+  if (showVersions.value) {
+    try {
+      versions.value = await api.segments.versions(props.segment.id)
+    } catch (e) {
+      emit('error', errorMessage(e))
+    }
+  }
+}
+
+async function selectVersion(v: SegmentAudio) {
+  try {
+    emit('updated', await api.segments.selectVersion(props.segment.id, v.id))
+  } catch (e) {
+    emit('error', errorMessage(e))
+  }
+}
+
+const VERSION_QC: Record<string, string> = { pass: '回检通过', minor: '回检有细小差异', fail: '回检未通过', unchecked: '未回检' }
+
+function versionQC(v: SegmentAudio) {
+  const qc = (v.qc ?? {}) as { status?: string; asr?: { text?: string } | null }
+  if (!qc.status) return null
+  return { label: VERSION_QC[qc.status] ?? qc.status, heard: qc.asr?.text ?? '' }
+}
+
+const fmtTime = (s: string) => new Date(s).toLocaleTimeString('zh-CN', { hour12: false })
+</script>
+
+<template>
+  <div class="seg card" :class="{ saving }">
+    <div class="seg-head row">
+      <span class="idx">{{ segment.idx + 1 }}</span>
+      <span class="badge" :class="segment.status">{{ STATUS_LABELS[segment.status] ?? segment.status }}</span>
+      <span v-if="segment.qc_state" class="badge" :class="`qc-${segment.qc_state}`" :title="asr ? `识别：${asr.text}` : ''">{{ QC_LABELS[segment.qc_state] }}</span>
+      <select :value="segment.style" :disabled="locked" @change="setStyle">
+        <option v-for="(label, key) in STYLE_LABELS" :key="key" :value="key">{{ label }}</option>
+      </select>
+      <label class="inline">语速
+        <input type="number" step="0.05" min="0.5" max="2" :value="segment.speed" :disabled="locked"
+          @change="patch({ speed: Number(($event.target as HTMLInputElement).value) })" />
+      </label>
+      <label class="inline">停顿
+        <input type="number" step="50" min="0" max="5000" :value="segment.pause_after_ms" :disabled="locked"
+          @change="patch({ pause_after_ms: Number(($event.target as HTMLInputElement).value) })" />ms
+      </label>
+      <div class="spacer" />
+      <span v-if="segment.current_audio" class="muted small">{{ segment.current_audio.duration.toFixed(1) }} 秒</span>
+    </div>
+
+    <textarea v-model="draft" rows="2" :disabled="locked" @blur="saveText" />
+    <div v-if="showSpoken" class="spoken small">
+      <span class="muted">朗读文本：</span><span v-for="(p, i) in pieces" :key="i" :class="p.cls" :title="p.title">{{ p.text }}</span>
+    </div>
+    <div v-if="segment.qc_state === 'review' || segment.qc_state === 'confirmed'" class="qc row small">
+      <span class="muted">识别结果：</span><span>{{ asr?.text || '（未识别）' }}</span>
+      <span v-if="segment.current_audio?.qc?.audio_ok === false" class="muted">（音频指标异常，未做识别）</span>
+      <div class="spacer" />
+      <button v-if="segment.qc_state === 'review'" class="btn small" :disabled="locked" title="试听后确认没问题" @click="patch({ qc_ack: true })">确认无误</button>
+      <button v-else class="btn small link" :disabled="locked" @click="patch({ qc_ack: false })">撤销确认</button>
+    </div>
+
+    <div class="row small prons">
+      <span class="muted">读音：</span>
+      <span v-for="p in segment.pronunciations" :key="p.word" class="chip">
+        {{ p.word }} {{ p.pinyin }}
+        <button v-if="!locked" title="移除" @click="removePron(p.word)">×</button>
+      </span>
+      <span v-if="segment.pronunciations.length && !pinyinSupported" class="muted">（当前引擎不支持读音控制，仅作校对提示）</span>
+      <template v-if="addingPron">
+        <input v-model="pronWord" placeholder="词语" style="width: 80px" />
+        <input v-model="pronPinyin" placeholder="chong2 gen1" style="width: 120px" @keyup.enter="addPron" />
+        <button class="btn small" @click="addPron">添加</button>
+        <button class="btn small link" @click="addingPron = false">取消</button>
+      </template>
+      <button v-else-if="!locked" class="btn small link" @click="addingPron = true">+ 标注读音</button>
+    </div>
+
+    <div v-for="w in allWarnings" :key="w" class="warn">{{ w }}</div>
+
+    <div class="row">
+      <audio v-if="segment.current_audio_id" :key="segment.current_audio_id" controls preload="none" :src="api.audioUrl(segment.current_audio_id)" />
+      <span v-else class="muted small">尚未生成</span>
+      <div class="spacer" />
+      <button class="btn small" :disabled="locked" @click="emit('regenerate', segment)">{{ segment.current_audio_id ? '重新生成' : '生成' }}</button>
+      <button v-if="segment.current_audio_id" class="btn small" @click="toggleVersions">版本</button>
+    </div>
+
+    <div v-if="showVersions" class="versions">
+      <div v-for="v in versions" :key="v.id" class="row small version" :class="{ current: v.id === segment.current_audio_id }">
+        <span>#{{ v.id }}</span>
+        <span class="muted">{{ fmtTime(v.created_at) }} · {{ v.engine_id }} · {{ v.duration.toFixed(1) }}秒 · 种子 {{ v.seed }}<template v-if="v.synth_seconds"> · 合成用时 {{ v.synth_seconds.toFixed(1) }} 秒（实时率 {{ (v.synth_seconds / v.duration).toFixed(2) }}）</template></span>
+        <span v-if="versionQC(v)" class="muted" :title="versionQC(v)!.heard">{{ versionQC(v)!.label }}</span>
+        <audio controls preload="none" :src="api.audioUrl(v.id)" />
+        <span v-if="v.id === segment.current_audio_id" class="badge done">当前</span>
+        <button v-else class="btn small" @click="selectVersion(v)">使用此版本</button>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.seg { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; transition: opacity 0.2s; }
+.seg.saving { opacity: 0.7; }
+.idx { font-weight: 600; min-width: 24px; color: var(--muted); }
+.inline { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: var(--muted); }
+.inline input { width: 72px; padding: 2px 6px; }
+select { padding: 2px 6px; }
+.spoken { background: var(--surface-2); border-radius: 6px; padding: 4px 8px; }
+.prons { gap: 6px; }
+.versions { border-top: 1px dashed var(--border); padding-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.version.current { font-weight: 500; }
+.hint-polyphone, .hint-dictionary { text-decoration: underline dotted var(--warn); text-underline-offset: 3px; cursor: help; }
+.hint-letters { text-decoration: underline dotted var(--accent); text-underline-offset: 3px; cursor: help; }
+.diff { background: var(--danger-soft); color: var(--danger); border-radius: 3px; cursor: help; }
+.diff.extra { font-size: 12px; padding: 0 2px; margin: 0 1px; }
+.qc { gap: 6px; }
+</style>

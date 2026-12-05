@@ -1,0 +1,91 @@
+# DubDesk
+
+本地部署的 AI 配音工作台：粘贴文稿 → 智能预处理（断句、语气、停顿、读音）→ 用克隆的声音合成 → 自动质检 → 逐段试听、重生成、导出。
+
+适用于教学视频、课程、科普讲解、有声内容等需要「稳定音色 + 准确读音」的场景；对公式、单位、字母符号、多音字的读法做了专门处理。
+
+- **服务端**：API 服务 + 本地 TTS 推理引擎（Python / FastAPI，需要 NVIDIA GPU），同时托管 Web 客户端。
+- **Web 客户端**：浏览器中的配音工作台（Vue 3）。任何设备打开浏览器即可使用，无需安装。
+- **云端 LLM**（可选）：只做文本理解，语音合成完全在本地。
+
+设计文档见 [docs/design.md](docs/design.md)。
+
+## 当前进度
+
+| 阶段 | 状态 |
+| --- | --- |
+| 阶段 0：模型能力验证 | IndexTTS-2.5 已实测（RTF 0.71、显存约 6 GB），已用真实说话人录音复测；文本路线定为「规则规范化 + 词典拼音」；待试听确认音色 |
+| 阶段 1：核心服务 | 已完成：鉴权、音色、文稿/片段、GPU 队列、版本与缓存、导出；已接入 IndexTTS-2.5（子进程隔离运行） |
+| 阶段 2：文本流水线 | 已完成规则规范化、词典、规则断句、LLM 预处理与忠实度校验、脱敏 |
+| 阶段 3：Web 工作台 | 已完成首版：文稿编辑、片段校对、音色、词典、进度、试听、版本、导出 |
+| 阶段 4：质量与稳定性 | 已完成：三层自动质检（ASR 安装见 [docs/engines/funasr.md](docs/engines/funasr.md)）、运行状态监测、自动备份与恢复、开机自启、空闲释放显存与耗时统计（见 [docs/deployment.md](docs/deployment.md)） |
+
+`mock` 引擎用提示音代替语音，用于在没有 GPU 模型时联调。真实模型安装与启用见 [docs/engines/indextts.md](docs/engines/indextts.md)。
+
+## 快速开始（服务端主机）
+
+需要：Python 3.12、FFmpeg、Node.js 20+（构建 Web 客户端）。
+
+```powershell
+git clone https://github.com/<owner>/dubdesk.git
+cd dubdesk
+.\scripts\install.ps1     # 创建虚拟环境、安装依赖、构建 Web 客户端
+                          # 加 -WithAsr 同时安装 ASR 回检环境（可选，见 docs/engines/funasr.md）
+                          # 安装时会随机生成访问口令并打印出来（保存在 backend\.env）
+.\scripts\start.ps1
+```
+
+Linux 上用对应的 shell 脚本：
+
+```bash
+./scripts/install.sh      # 加 --with-asr 同时安装 ASR 回检环境
+./scripts/start.sh
+```
+
+浏览器打开启动时打印的局域网地址（如 `http://192.168.1.100:8000`），输入口令即可使用。API 文档在 `/docs`。
+
+部署细节（防火墙、固定 IP、开机自启、模型缓存路径）见 [docs/deployment.md](docs/deployment.md)。
+
+## 开发
+
+见 [docs/development.md](docs/development.md)。
+
+```powershell
+# 服务端
+cd backend
+.\.venv\Scripts\python -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python -m pytest
+.\.venv\Scripts\python -m uvicorn app.main:app --reload
+
+# Web 客户端（可在任意机器上，用 VITE_API_TARGET 指向服务端）
+cd frontend
+npm install
+npm run dev
+```
+
+## 目录
+
+```
+backend/    服务端：API 服务 + 推理引擎适配器
+frontend/   Web 客户端
+shared/     由服务端导出的 OpenAPI 协议
+config/     发音词典种子数据
+scripts/    安装、启动、导出协议、模型评测
+docs/       设计、部署、开发、模型评测文档
+storage/    运行时数据（不入库）
+```
+
+## 致谢与许可
+
+本项目以 [Apache License 2.0](LICENSE) 发布。
+
+感谢以下开源项目与数据（完整清单与许可证见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）：
+
+- [IndexTTS](https://github.com/index-tts/index-tts)：语音合成与声音克隆模型。**模型适用 bilibili 模型使用协议**，与本项目的 Apache-2.0 不同，对商用规模和生成内容的用途有限制，使用前请阅读。
+- [FunASR](https://github.com/modelscope/FunASR) 与 Paraformer-zh：自动质检中的语音识别回检。
+- [WeTextProcessing](https://github.com/wenet-e2e/WeTextProcessing) / [wetext](https://github.com/pengzhendong/wetext)：中文文本规范化；部分单位数据与测试用例取自该项目。
+- [g2pM](https://github.com/kakaobrain/g2pM) 的 CPP 数据集：多音字提示表由其统计生成。
+- [pypinyin](https://github.com/mozillazg/python-pinyin)：拼音与多音字判断。
+- FastAPI、SQLAlchemy、Pydantic、Vue、Vite、FFmpeg 等。
+
+**声音授权**：克隆任何人的声音都必须取得其本人授权，并遵守所在地关于深度合成与声音权益的法律法规。系统在每个音色中记录授权说明。

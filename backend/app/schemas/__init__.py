@@ -1,0 +1,416 @@
+"""API 请求/响应模型。OpenAPI 文档与前端类型都由这里生成。"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+Style = Literal["explanation", "question", "emphasis", "example", "reasoning", "summary"]
+Mode = Literal["conservative", "natural"]
+Subject = Literal["general", "math", "electrical"]
+EntryKind = Literal["pinyin", "reading"]
+
+
+class ORM(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+
+# ---- 系统 -----------------------------------------------------------------
+class EngineCapabilitiesOut(BaseModel):
+    emotion_control: str
+    separate_emotion_reference: bool
+    speed_control: bool
+    pinyin_input: bool
+    native_pause: bool
+    requires_reference: bool
+    requires_reference_text: bool
+    sample_rate: int
+    reference_seconds: tuple[float, float]
+    max_chars: int
+    emotions: list[str]
+
+
+class EngineOut(BaseModel):
+    id: str
+    name: str
+    version: str
+    description: str
+    available: bool
+    unavailable_reason: str
+    loaded: bool
+    is_default: bool
+    capabilities: EngineCapabilitiesOut
+
+
+class HealthOut(BaseModel):
+    status: str
+    version: str
+    auth_required: bool
+    llm_configured: bool
+    ffmpeg: bool
+    default_engine: str
+    queue_size: int
+
+
+class GPUStatus(BaseModel):
+    name: str
+    memory_used_mb: float | None
+    memory_total_mb: float | None
+    utilization: float | None
+    temperature: float | None
+
+
+class DiskStatus(BaseModel):
+    path: str
+    free_gb: float
+    total_gb: float
+
+
+class EngineStatus(BaseModel):
+    id: str
+    name: str
+    available: bool
+    reason: str
+    loaded: bool
+    is_default: bool
+    idle_seconds: float | None
+
+
+class ASRStatus(BaseModel):
+    enabled: bool
+    available: bool
+    reason: str
+    loaded: bool
+
+
+class BackupStatus(BaseModel):
+    last_at: datetime | None
+    interval_hours: int
+    count: int
+
+
+class LogEntry(BaseModel):
+    time: datetime
+    level: str
+    source: str
+    message: str
+
+
+class Alert(BaseModel):
+    level: Literal["error", "warn"]
+    message: str
+
+
+class SystemStatus(BaseModel):
+    version: str
+    gpu: list[GPUStatus] | None
+    disk: DiskStatus
+    engines: list[EngineStatus]
+    asr: ASRStatus
+    queue_size: int
+    worker_alive: bool
+    worker_busy: bool
+    ffmpeg: bool
+    idle_unload_minutes: int
+    backup: BackupStatus
+    recent_errors: list[LogEntry]
+    alerts: list[Alert]
+
+
+class BackupOut(BaseModel):
+    name: str
+    kind: str
+    size_mb: float
+    created_at: datetime
+    include_audio: bool
+    files: int
+
+
+class BackupIn(BaseModel):
+    include_audio: bool = False
+
+
+class LoginIn(BaseModel):
+    token: str
+
+
+class AuthStatus(BaseModel):
+    authenticated: bool
+    auth_required: bool
+
+
+# ---- 音色 -----------------------------------------------------------------
+class VoiceReferenceOut(ORM):
+    id: int
+    transcript: str
+    style: str
+    duration: float
+    sample_rate: int
+    is_default: bool
+    warnings: list[str]
+    created_at: datetime
+
+
+class VoiceReferencePatch(BaseModel):
+    transcript: str | None = None
+    style: Style | None = None
+    is_default: bool | None = None
+
+
+class VoiceIn(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    description: str = ""
+    engine_id: str | None = None
+    default_speed: float = Field(1.0, ge=0.5, le=2.0)
+    consent_note: str = ""
+
+
+class VoicePatch(BaseModel):
+    name: str | None = Field(None, min_length=1, max_length=100)
+    description: str | None = None
+    engine_id: str | None = None
+    default_speed: float | None = Field(None, ge=0.5, le=2.0)
+    consent_note: str | None = None
+
+
+class VoiceOut(ORM):
+    id: int
+    name: str
+    description: str
+    engine_id: str | None
+    default_speed: float
+    consent_note: str
+    created_at: datetime
+    references: list[VoiceReferenceOut]
+
+
+# ---- 文本预处理 -----------------------------------------------------------
+class Pronunciation(BaseModel):
+    word: str
+    pinyin: str
+
+
+class SegmentDraft(BaseModel):
+    text: str = Field(min_length=1)
+    source_text: str = ""
+    style: Style = "explanation"
+    emotion: str = "calm"
+    speed: float = Field(1.0, ge=0.5, le=2.0)
+    pause_after_ms: int = Field(500, ge=0, le=5000)
+    pronunciations: list[Pronunciation] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class PreprocessIn(BaseModel):
+    text: str = Field(min_length=1, max_length=50000)
+    mode: Mode = "conservative"
+    use_llm: bool = True
+    subject: Subject = "general"
+
+
+class PreprocessOut(BaseModel):
+    segments: list[SegmentDraft]
+    used_llm: bool
+    warnings: list[str]
+
+
+class NormalizeIn(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+    subject: Subject = "general"
+
+
+class NormalizeOut(BaseModel):
+    text: str
+    pronunciations: list[Pronunciation]
+    warnings: list[str]
+
+
+# ---- 文稿与片段 -----------------------------------------------------------
+class SegmentAudioOut(ORM):
+    id: int
+    engine_id: str
+    engine_version: str
+    reference_id: int | None
+    seed: int
+    synth_text: str
+    duration: float
+    applied: dict[str, bool]
+    warnings: list[str]
+    qc: dict[str, Any] = Field(default_factory=dict)
+    synth_seconds: float = 0.0
+    created_at: datetime
+
+
+QCState = Literal["pass", "retried", "review", "confirmed", "unchecked"]
+
+
+class RiskHint(BaseModel):
+    kind: Literal["polyphone", "dictionary", "letters"]
+    start: int
+    end: int
+    text: str
+    note: str
+
+
+class QCSummary(BaseModel):
+    total: int = 0
+    pending: int = 0  # 还没有音频
+    passed: int = 0
+    retried: int = 0
+    review: int = 0
+    confirmed: int = 0
+    unchecked: int = 0
+
+
+class SegmentOut(ORM):
+    id: int
+    idx: int
+    text: str
+    source_text: str
+    style: str
+    emotion: str
+    speed: float
+    pause_after_ms: int
+    pronunciations: list[Pronunciation]
+    warnings: list[str]
+    status: str
+    current_audio_id: int | None
+    current_audio: SegmentAudioOut | None = None
+    qc_ack: bool = False
+    # 质检结论：pass 通过 / retried 重试后通过 / review 待确认 / confirmed 已人工确认 / unchecked 未回检
+    qc_state: QCState | None = None
+    hints: list[RiskHint] = Field(default_factory=list)
+
+
+class SegmentPatch(BaseModel):
+    text: str | None = Field(None, min_length=1)
+    style: Style | None = None
+    emotion: str | None = None
+    speed: float | None = Field(None, ge=0.5, le=2.0)
+    pause_after_ms: int | None = Field(None, ge=0, le=5000)
+    pronunciations: list[Pronunciation] | None = None
+    qc_ack: bool | None = None
+    renormalize: bool = False
+
+
+class ProjectIn(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    original_text: str = ""
+    mode: Mode = "conservative"
+    voice_id: int | None = None
+    engine_id: str | None = None
+    subject: Subject = "general"
+    segments: list[SegmentDraft] = Field(default_factory=list)
+
+
+class ProjectPatch(BaseModel):
+    title: str | None = Field(None, min_length=1, max_length=200)
+    original_text: str | None = None
+    mode: Mode | None = None
+    voice_id: int | None = None
+    engine_id: str | None = None
+    subject: Subject | None = None
+
+
+class ProjectSummary(ORM):
+    id: int
+    title: str
+    mode: str
+    voice_id: int | None
+    engine_id: str | None
+    subject: str = "general"
+    created_at: datetime
+    updated_at: datetime
+    segment_count: int = 0
+    done_count: int = 0
+
+
+class ProjectOut(ProjectSummary):
+    original_text: str
+    qc_summary: QCSummary = Field(default_factory=QCSummary)
+    segments: list[SegmentOut]
+
+
+class SegmentsReplace(BaseModel):
+    segments: list[SegmentDraft]
+
+
+# ---- 生成任务 -------------------------------------------------------------
+class GenerateIn(BaseModel):
+    segment_ids: list[int] | None = None
+    force: bool = False
+
+
+class JobItemOut(ORM):
+    id: int
+    segment_id: int
+    status: str
+    error: str
+    audio_id: int | None
+    elapsed: float = 0.0
+
+
+class JobOut(ORM):
+    id: int
+    project_id: int
+    status: str
+    force: bool
+    total: int
+    done: int
+    failed: int
+    error: str
+    created_at: datetime
+    started_at: datetime | None = None
+    finished_at: datetime | None
+    eta_seconds: float | None = None
+    items: list[JobItemOut]
+
+
+ExportFormat = Literal["wav", "mp3", "zip"]
+
+
+# ---- 词典 -----------------------------------------------------------------
+class DictEntryIn(BaseModel):
+    word: str = Field(min_length=1, max_length=50)
+    kind: EntryKind = "pinyin"
+    pinyin: str = Field("", max_length=200)
+    reading: str = Field("", max_length=200)
+    category: str = "通用"
+    note: str = ""
+    enabled: bool = True
+    priority: int = 0
+
+
+class DictEntryPatch(BaseModel):
+    word: str | None = Field(None, min_length=1, max_length=50)
+    kind: EntryKind | None = None
+    pinyin: str | None = Field(None, max_length=200)
+    reading: str | None = Field(None, max_length=200)
+    category: str | None = None
+    note: str | None = None
+    enabled: bool | None = None
+    priority: int | None = None
+
+
+class DictEntryOut(ORM):
+    id: int
+    word: str
+    kind: str
+    pinyin: str
+    reading: str
+    category: str
+    note: str
+    enabled: bool
+    priority: int
+
+
+class DictImportIn(BaseModel):
+    entries: list[DictEntryIn]
+    overwrite: bool = False
+
+
+class DictImportOut(BaseModel):
+    imported: int
+    errors: list[str]

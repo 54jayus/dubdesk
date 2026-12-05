@@ -1,0 +1,99 @@
+from app.services.qc.compare import compare
+from app.services.qc.risk import polyphones, risk_hints
+from tests.conftest import wait_job
+
+
+def test_compare_ignores_spelling_and_homophones():
+    assert compare("发射结电压U B E下降约两毫伏", "发射结电压UBE下降约2毫伏").status == "pass"
+    assert compare("电阻五欧", "电阻五殴").status == "pass"
+    assert compare("按hold键", "按 HOLD 键").status == "pass"
+
+
+def test_compare_reports_problems():
+    letters = compare("发射结电压U B E下降", "发射结电压右臂下降")
+    assert letters.status == "fail"
+    assert letters.diffs == [{"type": "changed", "start": 5, "end": 10, "expected": "U B E", "heard": "右臂"}]
+    missing = compare("今天我们学习交流调压电路", "今天学习交流调压电路")
+    assert missing.status == "fail" and missing.diffs[0]["type"] == "missing"
+    assert missing.diffs[0]["expected"] == "我们"
+    repeated = compare("今天我们学习交流调压电路", "今天我们学习交流调压电路电路")
+    assert repeated.status == "fail" and repeated.diffs[0]["type"] == "extra"
+    # 长句里单个字不同：小差异，提示但不重试
+    minor = compare("同学们好，今天我们一起来学习放大电路的静态分析", "同学们好，今天我们一起来学习放大电路得静态分析了")
+    assert minor.status in ("pass", "minor")
+
+
+def test_risk_hints():
+    assert "调" in polyphones() and "的" not in polyphones()
+    hints = risk_hints("可控硅交流调压，单相电路，方程有重根，I C B O 与U B E", [{"word": "重根", "pinyin": "chong2 gen1"}])
+    kinds = [(h["kind"], h["text"]) for h in hints]
+    assert ("polyphone", "调") in kinds and ("polyphone", "相") in kinds
+    assert ("dictionary", "重根") in kinds
+    assert ("polyphone", "重") not in kinds  # 已由词典标注
+    assert ("letters", "I C B O") in kinds
+    assert not risk_hints("我们一起学习电路")  # 「一」「不」和词里的多音字不提示
+    assert not risk_hints("长度为零")  # 「长度」是词，读音由词决定
+
+
+class _FakeASR:
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.calls = 0
+
+    def transcribe(self, _path):
+        self.calls += 1
+        return self.replies.pop(0) if self.replies else ""
+
+
+def _project(client, text):
+    voice = client.get("/api/v1/voices").json()
+    project = client.post(
+        "/api/v1/projects",
+        json={"title": "质检", "voice_id": voice[0]["id"] if voice else None,
+              "segments": [{"text": text, "source_text": text}]},
+    ).json()
+    return project
+
+
+def test_generation_retries_failed_qc(client, monkeypatch):
+    from app.services.qc import asr
+
+    fake = _FakeASR(["今天学习", "今天我们学习交流调压电路"])
+    monkeypatch.setattr(asr, "get_asr", lambda: fake)
+    project = _project(client, "今天我们学习交流调压电路")
+    job = client.post(f"/api/v1/projects/{project['id']}/generate", json={}).json()
+    assert wait_job(client, job["id"])["status"] == "completed"
+    project = client.get(f"/api/v1/projects/{project['id']}").json()
+    seg = project["segments"][0]
+    assert fake.calls == 2
+    assert seg["qc_state"] == "retried"
+    assert seg["current_audio"]["qc"]["asr"]["status"] == "pass"
+    assert len(client.get(f"/api/v1/segments/{seg['id']}/versions").json()) == 2  # 两个版本都保留
+    assert project["qc_summary"]["retried"] == 1
+    assert [h["text"] for h in seg["hints"]] == ["调"]
+
+
+def test_generation_needs_review_and_ack(client, monkeypatch):
+    from app.services.qc import asr
+
+    fake = _FakeASR(["今天学习", "今天学"])
+    monkeypatch.setattr(asr, "get_asr", lambda: fake)
+    project = _project(client, "今天我们学习交流调压电路")
+    job = client.post(f"/api/v1/projects/{project['id']}/generate", json={}).json()
+    wait_job(client, job["id"])
+    project = client.get(f"/api/v1/projects/{project['id']}").json()
+    seg = project["segments"][0]
+    assert seg["qc_state"] == "review"
+    assert seg["current_audio"]["qc"]["asr"]["text"] == "今天学习"  # 两次都没过，留差异较小的
+    assert project["qc_summary"]["review"] == 1
+    seg = client.patch(f"/api/v1/segments/{seg['id']}", json={"qc_ack": True}).json()
+    assert seg["qc_state"] == "confirmed"
+
+
+def test_generation_without_asr_is_unchecked(client):
+    project = _project(client, "今天我们学习电路")
+    job = client.post(f"/api/v1/projects/{project['id']}/generate", json={}).json()
+    wait_job(client, job["id"])
+    project = client.get(f"/api/v1/projects/{project['id']}").json()
+    assert project["segments"][0]["qc_state"] == "unchecked"
+    assert project["qc_summary"]["unchecked"] == 1

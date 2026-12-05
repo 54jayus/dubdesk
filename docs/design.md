@@ -1,0 +1,375 @@
+# DubDesk 开发设计文档
+
+| 项目 | 内容 |
+| --- | --- |
+| 文档版本 | V1.1（在 V1.0 方案基础上合并评审意见） |
+| 项目类型 | 本地部署的 AI 配音系统（声音克隆 + 智能文本预处理） |
+| 架构 | 服务端（API 服务 + 本地推理引擎）+ Web 客户端，单仓库，局域网访问 |
+| 服务端运行要求 | 带 NVIDIA GPU 的主机（当前环境：Windows 11 + RTX 4070 SUPER 12 GB） |
+| 客户端运行要求 | 任意现代浏览器（当前环境：MacBook Air） |
+
+---
+
+## 1. 项目概述
+
+### 1.1 定位
+
+输入文稿文本，经云端 LLM 预处理（断句、语气、停顿、读音），再由服务端本地 TTS 模型用克隆的音色生成语音，最后在 Web 客户端里试听、修改、重生成和导出。
+
+不做：PPT 解析、PPT 生成、视频合成、本地 LLM、多 GPU、分布式队列、多用户权限、公网服务。
+
+### 1.2 核心原则
+
+1. **TTS 推理完全本地**，不依赖云端 TTS。
+2. **文本预处理可用云端 LLM，但必须可关闭**；关闭后走纯规则流程，系统照样能用。
+3. **不改知识内容**：公式、数值、单位、结论不得被 LLM 改动，由程序校验，而不是靠提示词承诺。
+4. **客户端不绑定模型**：客户端只认识统一的语音控制协议和模型「能力表」；换模型只改服务端推理引擎适配器与配置。
+5. **确定性优先**：数字、公式、单位读法由规则实现；人工词典优先级最高。
+6. **不按操作系统划分代码**：只划分「服务端 / Web 客户端」；操作系统只是部署环境，服务端代码应能在 Windows 与 Linux 上运行。
+
+### 1.3 评审后相对 V1.0 的主要变化
+
+| 变化 | 原因 |
+| --- | --- |
+| 新增「阶段 0：模型能力验证」 | 情绪、语速、多音字控制能否实现取决于模型，必须先实测 |
+| 引擎适配器增加 `capabilities()` | 模型不支持的控制项自动降级，前端据此置灰 |
+| 音色 = 多段 8–15 秒参考片段（带风格标签） | 零样本克隆用短参考；按风格选参考片段是最可靠的语气控制 |
+| 发音词典以数据库为准，JSON 仅作导入/导出 | 避免两份数据源不一致 |
+| 数字/公式规范化改为规则实现 | 结果确定、可单元测试 |
+| LLM 输出增加 Schema 校验 + 忠实度校验 | 把「不改内容」从原则变成程序检查 |
+| 片段音频版本化 + 参数哈希缓存 | 重生成可对比、可回退；未改动片段不重复推理 |
+| 新增 projects（文稿）实体 | 理清文稿、片段、生成任务的关系 |
+| API 协议由 FastAPI 自动生成 OpenAPI，前端生成 TS 类型 | 不手写两份定义 |
+| 预处理与 GPU 推理分离 | 网络 IO 不阻塞 GPU 队列 |
+| 新增 ASR 回检（阶段 4） | 自动发现漏字、重复、乱读 |
+| 按「服务端 / Web 客户端」划分，不按 Windows / Mac 划分 | 操作系统只是当前部署环境 |
+| 明确部署细节 | 纯英文路径、开机自启、防火墙、固定 IP、禁止睡眠 |
+
+---
+
+## 2. 系统架构
+
+```
+ Web 客户端（任意设备的浏览器）
+ ┌───────────────────────────┐
+ │ Vue 3 工作台               │
+ │ 文稿编辑 / 片段校对 / 音色  │
+ │ 任务进度 / 试听 / 导出      │
+ └─────────────┬─────────────┘
+               │ 局域网 HTTP（同源，Cookie 口令）
+               ▼
+ 服务端（GPU 主机）
+ ┌──────────────────────────────────────────┐
+ │ API 服务（FastAPI）                        │
+ │  ├─ 文本流水线：规范化 → 词典 → 断句        │
+ │  │     └─(可选) 云端 LLM + 忠实度校验 ──────┼──► 云端 LLM API
+ │  ├─ 项目 / 片段 / 音色 / 词典 管理          │
+ │  ├─ 生成队列（单 GPU 工作线程，串行推理）    │
+ │  │     └─ TTS 引擎适配器 ── 本地模型（CUDA） │
+ │  ├─ 音频后处理：响度、停顿、拼接、导出       │
+ │  └─ SQLite + storage/                      │
+ │ 同时托管前端静态文件 frontend/dist          │
+ └──────────────────────────────────────────┘
+```
+
+- LLM 密钥只存在服务端 `.env`，浏览器拿不到。
+- Web 客户端与 API 同源（构建产物由服务端托管），无需 CORS。开发期可在任意机器运行 Vite 开发服务器，用代理把 `/api` 转到服务端。
+
+---
+
+## 3. 仓库组织
+
+单仓库 `dubdesk`：
+
+```
+dubdesk/
+├── backend/                 # 服务端：API 服务 + 推理引擎（Python 3.12 / FastAPI）
+│   ├── app/
+│   │   ├── main.py          # 入口：路由、静态文件、生命周期
+│   │   ├── api/             # 路由（health, auth, voices, projects, segments, jobs, dictionary, audio）
+│   │   ├── core/            # 配置、数据库、鉴权
+│   │   ├── models/          # ORM 表
+│   │   ├── schemas/         # 请求/响应模型（OpenAPI 的唯一来源）
+│   │   ├── engines/         # TTS 适配器：base / mock / 具体模型
+│   │   ├── services/
+│   │   │   ├── text/        # 规范化、断句、词典、LLM、忠实度
+│   │   │   ├── audio/       # 后处理、拼接、导出
+│   │   │   └── generation/  # 生成调度、缓存、版本
+│   │   └── workers/         # GPU 队列
+│   ├── tests/
+│   ├── requirements.txt
+│   └── .env.example
+├── frontend/                # Web 客户端（Vue 3 + TypeScript + Vite）
+├── shared/openapi.json      # 由后端导出，前端据此生成类型
+├── config/pronunciation.seed.json   # 词典初始数据（导入用）
+├── scripts/                 # 安装、启动、导出 OpenAPI、模型评测
+├── storage/                 # 运行时数据（不入库）
+└── docs/
+```
+
+`storage/` 下：`models/`（权重）、`voices/`（参考音频）、`audio/`（生成结果，按片段版本存放）、`exports/`、`database/`、`logs/`。
+
+---
+
+## 4. 核心模块
+
+### 4.1 文本流水线
+
+```
+原始文稿
+  → 清理（全半角、空白、不可见字符）
+  → 读法替换（词典中的「读法替换」词条，先于规则生效）   [确定性]
+  → 规则规范化（数字、公式、单位、符号 → 可读中文，按学科） [确定性]
+  → 多音字标注（词典中的「多音字拼音」词条，最长匹配）     [确定性]
+  → 断句：规则断句；或 LLM 语义断句 + 语气/停顿标注       [可选云端]
+  → 忠实度校验（LLM 模式下）
+  → 结构化片段（可人工逐段修改）
+```
+
+**两种模式**
+
+- **保守模式**：只调整断句、标点、停顿、读音，正文逐字保留。
+- **自然口语模式**：允许把书面语改为口语，但公式、数值、单位、术语不可变。
+
+**忠实度校验**（LLM 输出后自动执行，结果展示在片段旁）：
+
+1. 输出必须通过 JSON Schema；失败重试 2 次后回退到规则断句。
+2. 原文中的数字、字母变量、公式符号集合必须在输出中完整出现。
+3. 保守模式下，去除标点后的拼接文本必须与原文一致；自然模式下计算字符覆盖率，低于阈值则标红提醒。
+4. 长文本按段落分块调用，块边界不跨句。
+
+**规则规范化**（`services/text/normalizer.py`）采用「通用写法用现成库 + 领域写法自己写规则」的分工：
+
+| 层 | 负责 | 实现 |
+| --- | --- | --- |
+| 通用写法 | 日期、时间、金额、电话、IP、编号 | [wetext](https://github.com/wenet-e2e/WeTextProcessing)（WeTextProcessing 运行时，Apache-2.0）；只把识别出的片段交给它，因为它处理公式、电学单位、型号会出错，还会把孤立小数误判为日期 |
+| 领域写法 | 公式与运算符、分数与括号、上下标、数字范围、型号与标准号逐位读、字母符号逐字母读、函数名 | 项目规则（上下文判断，例如 3m 是「三米」还是「3 乘 m」） |
+| 读法数据 | 单位、希腊字母与数学符号 | `config/text_rules/units.tsv`、`symbols.tsv`；单位表合并了 WeTextProcessing 的单位数据。只改数据不用改代码 |
+
+**内容领域**：文稿有「内容领域」设置（通用 / 数学 / 电学），同一符号按学科取读法，例如 `∥` 在数学读「平行于」、在电学读「并」；`Ω` 在电学读「欧」（单位）、在数学读「奥米伽」（字母）。`symbols.tsv` 的「学科」列为空表示所有学科通用，填写的行覆盖通用读法。
+
+**读法数据须查证**：项目自己维护的读法（符号表、单位表、词典种子）都要有可查的出处，写在数据的「来源」列或备注里，不以某个人的录音为准。当前出处：
+
+| 数据 | 出处 |
+| --- | --- |
+| 希腊字母 | 全国科学技术名词审定委员会译名（[维基百科：希腊字母](https://zh.wikipedia.org/wiki/希腊字母)），如 τ 读「陶」、λ 读「拉姆达」、μ 读「谬」 |
+| 单位 | GB 3100—1993、GB 3102.5—1993（全文见维基文库）；WeTextProcessing 单位表 |
+| 数学符号 | [维基百科：数学符号表](https://zh.wikipedia.org/wiki/数学符号表) 与大陆中学教材读法 |
+| sin、cos、tan 读英文 | 没有标准出处，按课堂惯例，已在代码中注明 |
+
+没有可靠出处的读法不加入数据，交给模型或人工校对。
+
+不能可靠判断的写法保留原样，并对规范化后残留的任何非常规字符给出「待校对」提示。文稿中独占一行的结构标记（`【第 1 页】`、`《标题》`）在清理阶段去掉，不朗读。
+
+**测试集**：
+
+- WeTextProcessing 公开用例（`tests/data/wetext/`，80 条），覆盖通用写法；有意不同的约定在测试中注明原因。
+- 公开回归集（`tests/data/golden_public.tsv`），自编例句，覆盖电工电子、数学、物理、化学、日常数字等场景中的符号、单位、字母缩写、公式与范围，期望读法逐条人工审核。
+- 本地回归集（`tests/data/golden_local.tsv` 等，不入库，存在时自动加入测试）：可放自己真实文稿中的片段，用来防止规则改动影响已校对过的读法。
+- 多音字：CPP 数据集（g2pM，Apache-2.0，约 9.9 万句标注例句）用于生成多音字提示表（见 4.7 自动质检）；修订版 CVTE-Poly 可用于以后评估。
+
+### 4.2 发音词典
+
+- 数据库表为唯一数据源；`config/pronunciation.seed.json` 只在首次启动时导入，并支持手动导入/导出。
+- 词条分两类：
+  - **多音字拼音**（`kind=pinyin`）：带声调数字的拼音，空格分隔，如 `重根 → chong2 gen1`。生成时只给多音字加标注。
+  - **读法替换**（`kind=reading`）：规范化之前把整词换成要读的文字，用于术语、缩写、英文词，如 `HOLD → hold`、`Modbus → mod bus`。英文词按完整单词匹配（`IC` 不会命中 `ICBO`），替换结果不再经过规则改写。
+- 按词做**最长匹配**，不按单字替换（「重根」与「重要」中的「重」不同）。
+- 每个词条在备注中写明读法出处；种子词条同样如此。
+- 优先级：人工词典 > 规则 > LLM 判断。
+- 引擎支持拼音输入时，把词条读音写入合成文本；不支持时记为「无法控制」，在片段上提示人工试听。
+
+### 4.3 结构化片段协议
+
+```json
+{
+  "index": 0,
+  "text": "同学们，今天我们学习一元二次方程。",
+  "source_text": "同学们，今天我们学习一元二次方程。",
+  "style": "explanation",
+  "emotion": "calm",
+  "speed": 1.0,
+  "pause_after_ms": 500,
+  "pronunciations": [{"word": "重根", "pinyin": "chong2 gen1"}],
+  "warnings": []
+}
+```
+
+`style` 取值：`explanation` 讲解、`question` 提问、`emphasis` 强调、`example` 举例、`reasoning` 推导、`summary` 总结。
+
+### 4.4 TTS 引擎适配器
+
+```python
+class TTSEngine(ABC):
+    id: str
+    def capabilities(self) -> EngineCapabilities: ...
+    def load(self) -> None: ...
+    def unload(self) -> None: ...
+    def synthesize(self, req: SynthesisRequest) -> SynthesisResult: ...
+```
+
+`EngineCapabilities` 声明：是否支持情绪控制（文本/向量/参考音频）、语速、拼音标注、原生停顿、采样率、建议参考时长、最大单次文本长度。
+
+**降级规则**（由 `services/generation` 统一执行，适配器无需关心）：
+
+| 控制项 | 引擎不支持时 |
+| --- | --- |
+| 语速 | 后处理变速（ffmpeg `atempo`，保持音高） |
+| 停顿 | 后处理插入静音 |
+| 情绪/风格 | 选用该音色中风格匹配的参考片段 |
+| 拼音 | 不处理，片段打「读音未控制」提示 |
+
+首版内置 `mock` 引擎（生成合成音，不需要 GPU），用于前后端联调和自动测试。真实模型在阶段 0 选定后接入。
+
+### 4.5 音色
+
+- 一个音色 = 若干条参考片段，每条：音频（建议 8–15 秒、干净、无背景音乐）、逐字稿、风格标签、是否默认。
+- 建议录制：平稳讲解 ×2、强调 ×1、提问 ×1、总结 ×1。
+- 记录**授权说明**（谁的声音、授权范围、日期）。
+- 上传时校验：格式、时长范围、采样率、削波、静音比例。
+
+### 4.6 生成与任务
+
+- **文稿（project）** 包含多个**片段（segment）**；每次「生成」建立一个 **job**，包含若干片段的合成。
+- 每个片段的每次合成产生一个**音频版本（segment_audio）**，保留历史，可设为当前版本。
+- **缓存键** = 哈希（引擎 ID + 引擎版本 + 参考片段 + 最终合成文本 + 语速 + 情绪 + 拼音）。命中则直接复用。
+- **队列**：一个 GPU 工作线程串行执行；预处理（LLM）在请求线程/线程池中执行，不进 GPU 队列。
+- **崩溃恢复**：启动时把 `running` 的 job/片段重置为 `queued`。
+- job 状态：`queued` → `running` → `completed` / `failed` / `cancelled`；片段状态：`pending` / `queued` / `running` / `done` / `failed`。
+- 进度：前端轮询 `GET /api/v1/jobs/{id}`（首版），后续可加 SSE。
+
+### 4.7 音频后处理
+
+- 保留引擎原始输出；后处理结果另存。
+- 响度标准化到 -16 LUFS（单段），峰值限制 -1 dBFS。
+- 首尾静音裁剪，按 `pause_after_ms` 插入句间停顿。
+- 导出：WAV（默认）/ MP3；整篇拼接导出 + 分段 ZIP 导出。
+- 检测：异常静音、时长与字数比异常（疑似吞字/重复）。
+- 阶段 4：自动质检，让用户只听可疑的片段（见下文）。
+
+**自动质检（阶段 4）**：目标是不必逐段全听，由系统挑出可疑片段。
+
+| 层 | 检查 | 能发现 | 成本 |
+| --- | --- | --- | --- |
+| 1. 音频指标 | 语速（字/秒）、异常静音、削波、时长与字数比 | 明显崩坏、截断 | 几乎为零（已有部分） |
+| 2. ASR 回检 | FunASR 转写后与合成文本逐字对齐；比较前统一转拼音，过滤同音字、写法差异（「U B E」与「UBE」、「二」与「2」）；只报读音不同的位置并高亮 | 漏字、多字、重复、字母读错 | 每段一次识别 |
+| 3. 风险提示 | 标出多音字、词典标注、字母公式密集处 | 声调与多音字（ASR 查不出） | 几乎为零 |
+
+未通过第 2 层的片段自动换随机种子重试一次，仍不过才交给人工。工作台显示汇总，例如「40 段：36 段通过，3 段重试后通过，1 段待确认」。
+
+实现（`services/qc/`）：
+
+- **第 1 层** `audio/processing.audio_check`：几乎为空、语速异常（< 1.5 或 > 9 字/秒）、静音超过一半算严重，直接判未通过并重试；削波只提示。
+- **第 2 层** `qc/compare.py` + `qc/asr.py`：FunASR Paraformer-zh 跑在独立环境的子进程里（默认 CPU，见 [engines/funasr.md](engines/funasr.md)）。双方转成不带声调的拼音后用 difflib 对齐；连续两个以上的字不同、字母不同或差异超过 10% 判未通过，零散单字差异记为「细小差异」不重试。重试后两个版本都保留，选更好的作为当前版本。
+- **第 3 层** `qc/risk.py`：多音字提示表 `config/text_rules/polyphones.tsv` 由 `scripts/build_polyphones.py` 从 CPP 数据集生成，只收第二常见读音不少于 10% 的字（152 个）；在 pypinyin 词库词语里、或已有词典标注的字不提示。真实文稿回归集中约 12% 的句子有提示。另外标出词典标注和连续 4 个以上的字母。
+- 片段的质检结论：通过 / 重试后通过 / 待确认 / 已确认（人工点「确认无误」）/ 未回检（未启用 ASR）。工作台可「只看需要试听的」：待确认、未回检和有风险提示的片段。
+音高曲线判断声调目前不够准，暂不投入。
+
+---
+
+## 5. API（v1）
+
+接口以后端 Pydantic 模型为准，`scripts/export_openapi.py` 导出到 `shared/openapi.json`，前端 `npm run gen:api` 生成 TypeScript 类型。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | /api/v1/health | 健康检查（含 GPU、引擎状态） |
+| POST | /api/v1/auth/login | 口令登录，写入 Cookie |
+| POST | /api/v1/auth/logout | 退出 |
+| GET | /api/v1/engines | 引擎列表及能力表 |
+| GET/POST | /api/v1/voices | 音色列表 / 创建 |
+| GET/PATCH/DELETE | /api/v1/voices/{id} | 音色详情 / 修改 / 删除 |
+| POST | /api/v1/voices/{id}/references | 上传参考片段 |
+| DELETE | /api/v1/voices/{id}/references/{ref_id} | 删除参考片段 |
+| POST | /api/v1/text/preprocess | 文本预处理（不落库，返回片段草稿） |
+| GET/POST | /api/v1/projects | 文稿列表 / 创建 |
+| GET/PATCH/DELETE | /api/v1/projects/{id} | 文稿详情（含片段）/ 修改 / 删除 |
+| PUT | /api/v1/projects/{id}/segments | 整体替换片段列表 |
+| PATCH | /api/v1/segments/{id} | 修改单个片段 |
+| POST | /api/v1/projects/{id}/generate | 生成（全部或指定片段），返回 job |
+| POST | /api/v1/segments/{id}/regenerate | 单段重生成 |
+| GET | /api/v1/segments/{id}/versions | 片段音频版本列表 |
+| POST | /api/v1/segments/{id}/versions/{vid}/select | 设为当前版本 |
+| GET | /api/v1/jobs/{id} | 任务进度 |
+| POST | /api/v1/jobs/{id}/cancel | 取消任务 |
+| GET | /api/v1/audio/{version_id} | 片段音频 |
+| POST | /api/v1/projects/{id}/export | 整篇导出（wav/mp3/zip） |
+| GET/POST | /api/v1/dictionary | 词典列表 / 新增 |
+| PATCH/DELETE | /api/v1/dictionary/{id} | 修改 / 删除 |
+| POST | /api/v1/dictionary/import · GET /export | 导入 / 导出 JSON |
+
+---
+
+## 6. 数据模型（SQLite）
+
+| 表 | 主要字段 |
+| --- | --- |
+| voices | id, name, description, engine_id, default_speed, consent_note, created_at |
+| voice_references | id, voice_id, audio_path, transcript, style, duration, sample_rate, is_default |
+| projects | id, title, original_text, mode, voice_id, engine_id, created_at, updated_at |
+| segments | id, project_id, idx, text, source_text, style, emotion, speed, pause_after_ms, pronunciations(JSON), warnings(JSON), status, current_audio_id |
+| segment_audios | id, segment_id, cache_key, engine_id, engine_version, reference_id, seed, raw_path, processed_path, duration, created_at |
+| jobs | id, project_id, status, total, done, failed, error, created_at, finished_at |
+| job_items | id, job_id, segment_id, status, error |
+| pronunciation_entries | id, word, pinyin, category, note, enabled, priority |
+
+---
+
+## 7. 安全
+
+1. 服务只监听局域网；不做端口映射，不暴露公网。
+2. 访问口令存放在 `.env`（`APP_ACCESS_TOKEN`）；登录后以 HttpOnly Cookie 维持会话；也支持 `Authorization: Bearer` 供脚本使用。
+3. LLM 密钥只在服务端；`.env` 不入库。
+4. 上传限制：参考音频 ≤ 20 MB，仅 wav/mp3/flac/m4a。
+5. LLM 预处理可全局关闭；发送前可选脱敏（姓名、电话、学号等模式替换）。
+6. 声音克隆须记录授权；不得克隆未授权的声音。
+7. 定期备份 `storage/database` 与 `storage/voices`。
+
+---
+
+## 8. 开发阶段与验收
+
+### 阶段 0：模型能力验证（先于业务开发）
+
+- 在服务端主机上分别部署候选模型（当前为 Windows 原生，必要时 WSL2）。候选：IndexTTS 系列、Qwen3-TTS、CosyVoice 系列；**以实际可获取的版本和许可证为准**。
+- 用同一组参考片段、同一组测试文本（`scripts/eval/texts.txt`：多音字、公式、提问、强调、长句）评测。
+- 输出能力表：克隆相似度（主观打分）、自然度、情绪控制方式、拼音支持、长句稳定性、实时率（RTF）、显存占用、许可证。
+- **验收**：选定主模型，写入 `docs/model-evaluation.md`。
+
+### 阶段 1：TTS 核心服务
+
+- FastAPI、SQLite、鉴权、音色管理、mock 引擎 + 主模型适配器、GPU 队列、片段版本与缓存、WAV 导出。
+- **验收**：在客户端设备上通过 `/docs`（Swagger）或 curl 完成「建音色 → 建文稿 → 生成 → 下载」；连续 20 个片段生成无异常；服务重启后未完成任务可恢复。
+
+### 阶段 2：文本流水线
+
+- 规则规范化、词典、规则断句、LLM 预处理、忠实度校验、脱敏。
+- **验收**：测试集中公式/数值零篡改；数学术语读音正确率达标；长文本（5000 字）可处理；LLM 关闭时流程可用。
+
+### 阶段 3：Web 工作台
+
+- 文稿编辑、片段校对表、音色管理、词典管理、进度、试听、单段重生成、版本切换、导出。
+- **验收**：日常操作全部在浏览器中完成，无需命令行。
+
+### 阶段 4：质量与稳定性
+
+- ASR 回检、响度/时长异常检测、显存与速度优化、开机自启、健康监测、备份恢复。
+- 已完成：三层自动质检（`services/qc/`）；健康监测（`/system/status`、`services/monitor.py`，网页「系统」页）；
+  备份恢复（`services/backup.py`、`scripts/restore.py`，定时自动备份由 `services/maintenance.py` 执行）；
+  开机自启（`scripts/autostart.ps1`、`scripts/autostart.sh`）；空闲卸载模型释放显存；每段合成耗时、实时率与任务预计剩余时间。
+
+---
+
+## 9. 部署
+
+详见 [deployment.md](deployment.md)。要点：
+
+- 项目与模型放在**纯英文、无空格路径**（如 `D:\apps\dubdesk`）；设置 `HF_HOME`、`MODELSCOPE_CACHE`、`TORCH_HOME` 到 `storage/models`，避开中文用户目录。
+- 开发模式：服务端运行 API；Web 客户端用 `npm run dev`（可在同一台或另一台机器），Vite 代理 `/api` 到服务端。
+- 正式模式：服务端构建 Web 客户端并托管 `frontend/dist`；任意设备浏览器访问 `http://<服务端 IP>:8000`，客户端设备无需安装或拉取代码。
+
+---
+
+## 10. 最终体验
+
+打开浏览器 → 粘贴文稿 → 智能预处理 → 逐段校对（读音、语气、停顿）→ 选音色 → 生成 → 查看进度 → 试听、单段重生成、切换版本 → 导出整篇音频。
