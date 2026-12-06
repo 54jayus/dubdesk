@@ -104,13 +104,81 @@ async function jumpToPage(index: number) {
 }
 
 /** 播放某段：所在页收起时先展开 */
-async function playSegment(seg: Segment) {
+async function revealSegment(seg: Segment) {
   const page = pageOf.value.get(seg.id)?.index
   if (page != null && collapsedPages.value.has(page)) {
     togglePage(page)
     await nextTick()
   }
+}
+
+async function playSegment(seg: Segment) {
+  currentId.value = seg.id
+  await revealSegment(seg)
   cardRefs.get(seg.id)?.playAudio()
+}
+
+// ---- 试听快捷键 ----
+// 空格 播放/暂停 · 回车 标为听过并播下一段 · J / K 下一段 / 上一段 · R 重新生成
+const currentId = ref<number | null>(null)
+const showShortcuts = ref(false)
+
+function playable(list: Segment[]) {
+  return list.filter((s) => !!s.current_audio_id)
+}
+
+/** 当前段；还没有时取第一段需要试听的，没有就取第一段有音频的 */
+function currentOrFirst(): Segment | undefined {
+  const list = playable(visibleSegments.value)
+  return list.find((s) => s.id === currentId.value) ?? list.find(needsListening) ?? list[0]
+}
+
+function neighbour(step: 1 | -1): Segment | undefined {
+  const list = playable(visibleSegments.value)
+  const i = list.findIndex((s) => s.id === currentId.value)
+  if (i < 0) return currentOrFirst()
+  return list[i + step]
+}
+
+function isTyping(el: EventTarget | null) {
+  const t = el as HTMLElement | null
+  return !!t && (['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName) || t.isContentEditable)
+}
+
+async function onShortcut(e: KeyboardEvent) {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || isTyping(e.target)) return
+  if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return
+  const onButton = (e.target as HTMLElement | null)?.closest('button, a, summary')
+  const key = e.key.length === 1 ? e.key.toLowerCase() : e.key
+  if (key === '?') {
+    showShortcuts.value = !showShortcuts.value
+    return
+  }
+  if ((key === ' ' || key === 'Enter') && onButton) return // 焦点在按钮上时保持按钮自己的行为
+  if (!['j', 'k', 'r', ' ', 'Enter'].includes(key)) return
+  e.preventDefault()
+  if (key === ' ') {
+    const seg = currentOrFirst()
+    if (!seg) return
+    if (seg.id !== currentId.value) return void playSegment(seg)
+    await revealSegment(seg)
+    cardRefs.get(seg.id)?.togglePlay()
+  } else if (key === 'Enter') {
+    const seg = currentOrFirst()
+    if (!seg) return
+    if (seg.id !== currentId.value) return void playSegment(seg)
+    // 先找好下一段：「只看需要试听的」时标完这一段就会从列表里消失
+    const next = neighbour(1)
+    const marked = await cardRefs.get(seg.id)?.markHeard()
+    if (next) void playSegment(next)
+    else if (marked) toast(listenCount.value ? `已到最后一段，还剩 ${listenCount.value} 段待试听` : '都听完了', 'ok')
+  } else if (key === 'j' || key === 'k') {
+    const seg = neighbour(key === 'j' ? 1 : -1)
+    if (seg) void playSegment(seg)
+  } else if (key === 'r') {
+    const seg = segments.value.find((s) => s.id === currentId.value)
+    if (seg && !busyIds.value.has(seg.id)) void regenerate(seg)
+  }
 }
 const qcSummary = computed(() => {
   const count = (state: string) => segments.value.filter((s) => s.qc_state === state).length
@@ -493,6 +561,7 @@ onBeforeRouteLeave(async () => {
 })
 
 onMounted(() => {
+  window.addEventListener('keydown', onShortcut)
   void load()
   externalPoll.start()
   window.addEventListener('resize', resizeTitle)
@@ -500,6 +569,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onShortcut)
   window.removeEventListener('resize', resizeTitle)
   window.removeEventListener('beforeunload', onBeforeUnload)
 })
@@ -658,7 +728,13 @@ onBeforeUnmount(() => {
           <label class="check small" title="当前片段播完后自动播放下一段已生成的音频">
             <input v-model="autoAdvance" type="checkbox" /> 自动连播下一段
           </label>
+          <span class="spacer" />
+          <button type="button" class="btn small link" :aria-expanded="showShortcuts" @click="showShortcuts = !showShortcuts">快捷键</button>
         </div>
+        <p v-if="doneCount && showShortcuts" class="shortcuts small muted">
+          <kbd>空格</kbd> 播放 / 暂停　<kbd>回车</kbd> 标为听过并播下一段　<kbd>J</kbd> / <kbd>K</kbd> 下一段 / 上一段　<kbd>R</kbd> 重新生成这一段　<kbd>?</kbd> 显示 / 隐藏说明
+          <span class="faint">（在输入框里打字时不生效；勾上「只看需要试听的」后，回车会一路听到最后一段）</span>
+        </p>
         <nav v-if="visiblePages.length > 1" class="row page-nav" aria-label="跳到页">
           <button
             v-for="r in visiblePages"
@@ -704,10 +780,12 @@ onBeforeUnmount(() => {
           :ref="(el) => setCardRef(row.segment.id, el)"
           :segment="row.segment"
           :locked="busyIds.has(row.segment.id)"
+          :current="row.segment.id === currentId"
           :pinyin-supported="!!engine?.capabilities.pinyin_input"
           @updated="onUpdated"
           @regenerate="regenerate"
           @ended="onSegmentEnded"
+          @played="(s: Segment) => (currentId = s.id)"
           @error="(m: string) => (error = m)"
         />
       </template>
@@ -736,6 +814,8 @@ onBeforeUnmount(() => {
 .tip { margin: 0; }
 .toolbar { position: sticky; top: 0; z-index: 5; background: var(--bg); padding: 14px 0 12px; margin-top: 28px !important; display: flex; flex-direction: column; gap: 10px; border-bottom: 1px solid var(--border); }
 .export { gap: 4px; }
+.shortcuts { margin: 0; line-height: 2; }
+.shortcuts kbd { font: inherit; font-size: 12px; padding: 0 6px; border: 1px solid var(--border-strong); border-bottom-width: 2px; border-radius: 4px; background: var(--surface); color: var(--text); }
 .filters { gap: 16px; }
 .stale { color: var(--warn); }
 .page-head { display: flex; align-items: baseline; gap: 10px; margin: 18px 0 -4px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }

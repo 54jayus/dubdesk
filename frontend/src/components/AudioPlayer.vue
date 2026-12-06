@@ -7,7 +7,7 @@ const props = defineProps<{
   duration?: number
   compact?: boolean
 }>()
-const emit = defineEmits<{ ended: [] }>()
+const emit = defineEmits<{ ended: []; play: [] }>()
 
 const audioEl = ref<HTMLAudioElement | null>(null)
 const activated = ref(false)
@@ -96,6 +96,7 @@ function onPlay() {
   playing.value = true
   loading.value = false
   if (audioEl.value) onAudioPlay(audioEl.value)
+  emit('play')
 }
 
 function onPause() {
@@ -127,7 +128,7 @@ onBeforeUnmount(() => {
   }
 })
 
-defineExpose({ play: playFromStart })
+defineExpose({ play: playFromStart, toggle })
 </script>
 
 <template>

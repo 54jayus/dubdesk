@@ -5,8 +5,8 @@ import { buildSegmentPieces, type QCDiff } from '../segmentPieces'
 import { pinyinMarks, toast } from '../ui'
 import AudioPlayer from './AudioPlayer.vue'
 
-const props = defineProps<{ segment: Segment; locked: boolean; pinyinSupported: boolean }>()
-const emit = defineEmits<{ updated: [Segment]; regenerate: [Segment]; error: [string]; ended: [Segment] }>()
+const props = defineProps<{ segment: Segment; locked: boolean; pinyinSupported: boolean; current?: boolean }>()
+const emit = defineEmits<{ updated: [Segment]; regenerate: [Segment]; error: [string]; ended: [Segment]; played: [Segment] }>()
 
 const STYLE_EMOTION: Record<string, string> = {
   explanation: 'calm', question: 'curious', emphasis: 'emphatic', example: 'friendly', reasoning: 'steady', summary: 'confident',
@@ -221,7 +221,20 @@ async function showNewVersion(prev: number | null) {
   playAudio()
 }
 
-defineExpose({ playAudio, showNewVersion })
+/** 快捷键用：播放 / 暂停（还没播放过时从头播） */
+function togglePlay() {
+  cardEl.value?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+  mainPlayer.value?.toggle()
+}
+
+/** 快捷键用：标为听过（待确认的片段即「确认无误」）。返回是否标上了 */
+async function markHeard(): Promise<boolean> {
+  if (props.locked || !(canMarkListened.value || props.segment.qc_state === 'review')) return false
+  await markListened(true)
+  return true
+}
+
+defineExpose({ playAudio, showNewVersion, togglePlay, markHeard })
 
 const VERSION_QC: Record<string, string> = { pass: '回检通过', minor: '回检有细小差异', fail: '回检未通过', unchecked: '未回检' }
 
@@ -235,7 +248,7 @@ const fmtTime = (s: string) => new Date(s).toLocaleTimeString('zh-CN', { hour12:
 </script>
 
 <template>
-  <div ref="cardEl" class="seg card" :class="[stateClass, { saving }]">
+  <div ref="cardEl" class="seg card" :class="[stateClass, { saving, current }]">
     <div class="seg-head row">
       <span class="idx">{{ segment.idx + 1 }}</span>
       <span class="badge" :class="segment.status">{{ STATUS_LABELS[segment.status] ?? segment.status }}</span>
@@ -327,6 +340,7 @@ const fmtTime = (s: string) => new Date(s).toLocaleTimeString('zh-CN', { hour12:
         :src="api.audioUrl(segment.current_audio_id)"
         :duration="segment.current_audio?.duration ?? 0"
         @ended="emit('ended', segment)"
+        @play="emit('played', segment)"
       />
       <span v-else class="muted small">尚未生成</span>
       <div class="spacer" />
@@ -374,6 +388,8 @@ const fmtTime = (s: string) => new Date(s).toLocaleTimeString('zh-CN', { hour12:
 .seg textarea:hover { border-color: var(--border); }
 .seg textarea:focus { background: var(--surface); }
 .seg.saving { opacity: 0.7; }
+/* 快捷键操作的那一段 */
+.seg.current { box-shadow: 0 0 0 2px var(--ink); }
 .idx { font-family: var(--font-serif); font-size: 18px; min-width: 28px; color: var(--faint); }
 select { padding: 2px 6px; }
 .spoken { padding: 2px 0; line-height: 1.9; font-size: 13.5px; }
