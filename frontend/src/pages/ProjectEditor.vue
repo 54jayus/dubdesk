@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { onBeforeRouteLeave } from 'vue-router'
 import SegmentCard from '../components/SegmentCard.vue'
 import { api, errorMessage, needsListening, STATUS_LABELS, type Engine, type ExportFormat, type Job, type Mode, type Project, type Subject, type Segment, type Voice } from '../api/client'
+import { usePolling } from '../composables'
 import { confirmDialog, toast } from '../ui'
 
 const props = defineProps<{ id: number }>()
@@ -14,15 +16,24 @@ const job = ref<Job | null>(null)
 const error = ref('')
 const notices = ref<string[]>([])
 const originalText = ref('')
+const titleDraft = ref('')
+const titleEl = ref<HTMLTextAreaElement | null>(null)
 const useLlm = ref(true)
 const showSource = ref(false)
+const savingSource = ref(false)
 const preprocessing = ref(false)
 const restoring = ref(false)
 const exporting = ref('')
-let timer: number | undefined
-let watchTimer: number | undefined
+const autoAdvance = ref(false)
+const cardRefs = new Map<number, InstanceType<typeof SegmentCard>>()
+
+function setCardRef(id: number, el: unknown) {
+  if (el) cardRefs.set(id, el as InstanceType<typeof SegmentCard>)
+  else cardRefs.delete(id)
+}
 
 const jobActive = computed(() => !!job.value && ['queued', 'running'].includes(job.value.status))
+const originalDirty = computed(() => project.value != null && originalText.value !== project.value.original_text)
 const engine = computed(() => {
   const id = project.value?.engine_id
   return engines.value.find((e) => (id ? e.id === id : e.is_default)) ?? null
@@ -49,10 +60,19 @@ const listenCount = computed(() => segments.value.filter(needsListening).length)
 const etaText = computed(() => {
   const s = job.value?.eta_seconds
   if (s == null) return ''
-  return s < 60 ? `预计还需不到 1 分钟` : `预计还需约 ${Math.round(s / 60)} 分钟`
+  return s < 60 ? '预计还需不到 1 分钟' : `预计还需约 ${Math.round(s / 60)} 分钟`
 })
 const doneCount = computed(() => segments.value.filter((s) => s.current_audio_id).length)
 const progress = computed(() => (job.value && job.value.total ? Math.round(((job.value.done + job.value.failed) / job.value.total) * 100) : 0))
+
+// ---- 标题自适应折行 ----
+function resizeTitle() {
+  const el = titleEl.value
+  if (!el) return
+  el.style.height = 'auto'
+  el.style.height = el.scrollHeight + 'px'
+}
+watch(titleDraft, () => nextTick(resizeTitle))
 
 // ---- 撤销整体替换 ----
 const SOURCE_LABELS: Record<string, string> = { ai: 'AI 助手', web: '网页预处理', restore: '撤销操作' }
@@ -97,11 +117,13 @@ function signature(p: Project) {
 let lastSig = ''
 function setProject(p: Project) {
   project.value = p
+  titleDraft.value = p.title
   lastSig = signature(p)
+  void nextTick(resizeTitle)
 }
 
 async function watchExternal() {
-  if (!project.value || document.hidden || jobActive.value || preprocessing.value || restoring.value) return
+  if (!project.value || jobActive.value || preprocessing.value || restoring.value) return
   // 正在编辑某个输入框时不打断
   const el = document.activeElement
   if (el && ['TEXTAREA', 'INPUT', 'SELECT'].includes(el.tagName) && el.closest('.editor')) return
@@ -111,8 +133,11 @@ async function watchExternal() {
     if (sig === lastSig) return
     const replaced = (p.snapshots?.length ?? 0) !== (project.value.snapshots?.length ?? 0)
       || p.segments.length !== project.value.segments.length
+    const keepLocalOriginal = originalDirty.value
     setProject(p)
-    if (!p.segments.length || !showSource.value) originalText.value = p.original_text
+    if (!keepLocalOriginal && (!p.segments.length || !showSource.value)) {
+      originalText.value = p.original_text
+    }
     if (replaced) {
       dismissedSnapshot.value = ''
       showSource.value = false
@@ -122,6 +147,36 @@ async function watchExternal() {
   } catch {
     /* 下次再试 */
   }
+}
+
+const externalPoll = usePolling(watchExternal, 4000, { pauseWhenHidden: true })
+
+async function pollJob() {
+  if (!job.value) {
+    jobPoll.stop()
+    return
+  }
+  try {
+    const prev = job.value
+    job.value = await api.jobs.get(prev.id)
+    if (job.value.done + job.value.failed !== prev.done + prev.failed || !jobActive.value) {
+      setProject(await api.projects.get(props.id))
+    }
+    if (!jobActive.value) {
+      jobPoll.stop()
+      if (job.value.status === 'completed') toast(job.value.failed ? `生成结束，${job.value.failed} 段失败` : '全部生成完成', job.value.failed ? 'error' : 'ok')
+    }
+  } catch (e) {
+    jobPoll.stop()
+    fail(e)
+  }
+}
+
+const jobPoll = usePolling(pollJob, 1000, { pauseWhenHidden: false })
+
+function track(j: Job) {
+  job.value = j
+  jobPoll.start()
 }
 
 async function load() {
@@ -144,8 +199,22 @@ async function load() {
 async function update(body: Parameters<typeof api.projects.update>[1]) {
   try {
     setProject(await api.projects.update(props.id, body))
+    return true
   } catch (e) {
     fail(e)
+    return false
+  }
+}
+
+async function saveOriginal() {
+  if (!project.value || !originalDirty.value) return
+  savingSource.value = true
+  try {
+    if (await update({ original_text: originalText.value })) {
+      toast('原文已保存')
+    }
+  } finally {
+    savingSource.value = false
   }
 }
 
@@ -174,30 +243,6 @@ async function runPreprocess() {
     fail(e)
   } finally {
     preprocessing.value = false
-  }
-}
-
-function track(j: Job) {
-  job.value = j
-  clearInterval(timer)
-  timer = window.setInterval(poll, 1000)
-}
-
-async function poll() {
-  if (!job.value) return
-  try {
-    const prev = job.value
-    job.value = await api.jobs.get(prev.id)
-    if (job.value.done + job.value.failed !== prev.done + prev.failed || !jobActive.value) {
-      setProject(await api.projects.get(props.id))
-    }
-    if (!jobActive.value) {
-      clearInterval(timer)
-      if (job.value.status === 'completed') toast(job.value.failed ? `生成结束，${job.value.failed} 段失败` : '全部生成完成', job.value.failed ? 'error' : 'ok')
-    }
-  } catch (e) {
-    clearInterval(timer)
-    fail(e)
   }
 }
 
@@ -247,25 +292,76 @@ function onUpdated(seg: Segment) {
   lastSig = signature(project.value)
 }
 
-function saveTitle(e: Event) {
-  const title = (e.target as HTMLInputElement).value.trim()
-  if (title && title !== project.value?.title) update({ title })
+function onSegmentEnded(seg: Segment) {
+  if (!autoAdvance.value) return
+  const list = visibleSegments.value
+  const idx = list.findIndex((s) => s.id === seg.id)
+  if (idx < 0) return
+  const next = list.slice(idx + 1).find((s) => !!s.current_audio_id)
+  if (next) cardRefs.get(next.id)?.playAudio()
 }
 
-onMounted(() => {
-  load()
-  watchTimer = window.setInterval(watchExternal, 4000)
+async function saveTitle() {
+  const title = titleDraft.value.replace(/\r?\n/g, ' ').trim()
+  if (!title) {
+    titleDraft.value = project.value?.title ?? ''
+    return
+  }
+  titleDraft.value = title
+  if (title !== project.value?.title) {
+    if (await update({ title })) toast('标题已更新')
+  }
+}
+
+function onTitleKeydown(e: KeyboardEvent) {
+  if (e.key === 'Enter') {
+    e.preventDefault()
+    titleEl.value?.blur()
+  }
+}
+
+function onBeforeUnload(e: BeforeUnloadEvent) {
+  if (!originalDirty.value) return
+  e.preventDefault()
+  e.returnValue = ''
+}
+
+onBeforeRouteLeave(async () => {
+  if (!originalDirty.value) return true
+  return await confirmDialog({
+    title: '原文尚未保存，确定离开？',
+    message: '你修改了原文但还没有保存或预处理，离开后这些改动会丢失。',
+    confirmText: '放弃并离开',
+    cancelText: '留下保存',
+    danger: true,
+  })
 })
+
+onMounted(() => {
+  void load()
+  externalPoll.start()
+  window.addEventListener('resize', resizeTitle)
+  window.addEventListener('beforeunload', onBeforeUnload)
+})
+
 onBeforeUnmount(() => {
-  clearInterval(timer)
-  clearInterval(watchTimer)
+  window.removeEventListener('resize', resizeTitle)
+  window.removeEventListener('beforeunload', onBeforeUnload)
 })
 </script>
 
 <template>
   <div v-if="project" class="page editor">
     <router-link to="/projects" class="back small">← 全部文稿</router-link>
-    <input class="title" :value="project.title" aria-label="文稿标题" @change="saveTitle" />
+    <textarea
+      ref="titleEl"
+      v-model="titleDraft"
+      class="title"
+      rows="1"
+      aria-label="文稿标题"
+      @blur="saveTitle"
+      @keydown="onTitleKeydown"
+    />
 
     <div class="settings">
       <label class="field">音色
@@ -294,9 +390,10 @@ onBeforeUnmount(() => {
         </select>
       </label>
       <div v-if="engine" class="faint small caps">
-        {{ engine.name }} · 语速{{ engine.capabilities.speed_control ? '原生' : '后处理' }} ·
-        读音控制{{ engine.capabilities.pinyin_input ? '支持' : '不支持' }} ·
-        语气靠{{ engine.capabilities.emotion_control === 'reference' ? '参考录音' : '模型控制' }}
+        <span class="nowrap">{{ engine.name }}</span> ·
+        <span class="nowrap">语速{{ engine.capabilities.speed_control ? '原生' : '后处理' }}</span> ·
+        <span class="nowrap">读音控制{{ engine.capabilities.pinyin_input ? '支持' : '不支持' }}</span> ·
+        <span class="nowrap">语气靠{{ engine.capabilities.emotion_control === 'reference' ? '参考录音' : '模型控制' }}</span>
       </div>
     </div>
 
@@ -313,12 +410,17 @@ onBeforeUnmount(() => {
       </Transition>
       <div v-if="voiceProblem" class="warn">{{ voiceProblem }}</div>
       <div v-if="error" class="error row">{{ error }} <span class="spacer" /><button class="btn small link" @click="error = ''">关闭</button></div>
-      <div v-for="n in notices" :key="n" class="warn">{{ n }}</div>
+      <div v-for="(n, i) in notices" :key="`${i}-${n}`" class="warn row">
+        <span>{{ n }}</span>
+        <span class="spacer" />
+        <button class="btn small link" aria-label="关闭提示" @click="notices.splice(i, 1)">关闭</button>
+      </div>
 
       <section class="card source">
         <div class="row">
           <h2>原文</h2>
-          <span v-if="segments.length && !showSource" class="muted small">{{ project.original_text.length }} 字</span>
+          <span v-if="originalDirty" class="badge warning plain">未保存</span>
+          <span v-else-if="segments.length && !showSource" class="muted small">{{ project.original_text.length }} 字</span>
           <div class="spacer" />
           <button v-if="segments.length" class="btn small ghost" @click="showSource = !showSource">{{ showSource ? '收起' : '展开' }}</button>
         </div>
@@ -331,6 +433,9 @@ onBeforeUnmount(() => {
               <router-link v-if="!llmReady" :to="{ name: 'settings', query: { tab: 'llm' } }">（未配置，去设置）</router-link>
             </label>
             <div class="spacer" />
+            <button v-if="originalDirty" class="btn" :disabled="savingSource || preprocessing" @click="saveOriginal">
+              {{ savingSource ? '保存中…' : '保存原文' }}
+            </button>
             <button class="btn primary" :disabled="preprocessing || jobActive || !originalText.trim()" @click="runPreprocess">
               {{ preprocessing ? '处理中…' : segments.length ? '重新预处理' : '智能预处理' }}
             </button>
@@ -366,9 +471,14 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </div>
-        <label v-if="doneCount" class="check small filter" title="回检未通过、未回检，或有多音字、字母等风险提示的片段">
-          <input v-model="onlySuspicious" type="checkbox" /> 只看需要试听的（{{ listenCount }} 段）
-        </label>
+        <div v-if="doneCount" class="row filters">
+          <label class="check small" title="回检未通过、未回检，或有多音字、字母等风险提示的片段">
+            <input v-model="onlySuspicious" type="checkbox" /> 只看需要试听的（{{ listenCount }} 段）
+          </label>
+          <label class="check small" title="当前片段播完后自动播放下一段已生成的音频">
+            <input v-model="autoAdvance" type="checkbox" /> 自动连播下一段
+          </label>
+        </div>
         <div v-if="job && (jobActive || job.failed)" class="progress"><div :style="{ width: progress + '%' }" /></div>
         <div v-if="job && job.failed" class="error small">{{ job.failed }} 段生成失败：{{ job.error }}</div>
       </section>
@@ -376,11 +486,13 @@ onBeforeUnmount(() => {
       <SegmentCard
         v-for="seg in visibleSegments"
         :key="seg.id"
+        :ref="(el) => setCardRef(seg.id, el)"
         :segment="seg"
         :locked="jobActive"
         :pinyin-supported="!!engine?.capabilities.pinyin_input"
         @updated="onUpdated"
         @regenerate="regenerate"
+        @ended="onSegmentEnded"
         @error="(m: string) => (error = m)"
       />
       <div v-if="onlySuspicious && !visibleSegments.length" class="empty small">没有需要试听的片段 🎉</div>
@@ -399,7 +511,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .back { color: var(--muted); }
-.title { display: block; width: 100%; font-family: var(--font-serif); font-size: 34px; line-height: 1.25; padding: 4px 0; margin: 8px 0 20px; border: none; border-bottom: 1px solid transparent; border-radius: 0; background: transparent; }
+.title { display: block; width: 100%; font-family: var(--font-serif); font-size: 34px; line-height: 1.25; padding: 4px 0; margin: 8px 0 20px; border: none; border-bottom: 1px solid transparent; border-radius: 0; background: transparent; resize: none; overflow: hidden; }
 .title:hover { border-bottom-color: var(--border); }
 .title:focus { border-bottom-color: var(--text); box-shadow: none; }
 .settings { display: flex; flex-wrap: wrap; gap: 16px 20px; align-items: flex-end; padding-bottom: 24px; margin-bottom: 24px; border-bottom: 1px solid var(--border); }
@@ -408,11 +520,11 @@ onBeforeUnmount(() => {
 .tip { margin: 0; }
 .toolbar { position: sticky; top: 0; z-index: 5; background: var(--bg); padding: 14px 0 12px; margin-top: 28px !important; display: flex; flex-direction: column; gap: 10px; border-bottom: 1px solid var(--border); }
 .export { gap: 4px; }
-.filter { align-self: flex-start; }
+.filters { gap: 16px; }
 .undo b { font-weight: 600; margin: 0 2px; }
 @media (max-width: 860px) {
-  .title { font-size: 26px; }
-  .toolbar { top: 52px; }
+  .title { font-size: 24px; }
+  .toolbar { top: var(--mobile-bar-h, 88px); }
   .caps { text-align: left; }
 }
 </style>

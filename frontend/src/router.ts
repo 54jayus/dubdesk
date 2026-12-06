@@ -16,9 +16,27 @@ export const router = createRouter({
   ],
 })
 
+export function safeNextPath(raw: unknown): string {
+  if (typeof raw !== 'string') return '/projects'
+  if (!raw.startsWith('/') || raw.startsWith('//') || raw.startsWith('/login')) return '/projects'
+  return raw
+}
+
 let checked = false
 router.beforeEach(async (to) => {
-  if (to.name === 'login' || checked) return true
+  if (to.name === 'login') {
+    try {
+      const s = await api.authStatus()
+      if (s.authenticated) {
+        checked = true
+        return safeNextPath(to.query.next)
+      }
+    } catch {
+      /* 服务端不可达时留在登录页 */
+    }
+    return true
+  }
+  if (checked) return true
   try {
     const s = await api.authStatus()
     if (!s.authenticated) return { name: 'login', query: { next: to.fullPath } }

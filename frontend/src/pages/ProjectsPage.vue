@@ -151,7 +151,7 @@ onMounted(load)
 </template>
 
 <style scoped>
-.create { display: flex; gap: 10px; margin: 28px 0 32px; max-width: 620px; }
+.create { display: flex; gap: 10px; margin: 28px 0 32px; }
 .create input { flex: 1; padding: 10px 14px; font-size: 15px; }
 .guide { border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); padding: 20px 0 24px; margin-bottom: 32px; }
 .guide ol { list-style: none; padding: 0; margin: 14px 0 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 24px; }
@@ -170,11 +170,12 @@ onMounted(load)
 .t { font-family: var(--font-serif); font-size: 18px; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .prog { width: 160px; display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
 .prog .progress { width: 100%; }
-.del { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); opacity: 0; transition: opacity 0.15s; }
+.del { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); opacity: 0.45; transition: opacity 0.15s; }
 .list li:hover .del, .del:focus-visible { opacity: 1; }
 @media (max-width: 760px) {
+  .create { flex-direction: column; }
   .item { flex-direction: column; align-items: flex-start; gap: 8px; padding-right: 64px; }
   .prog { width: 100%; align-items: flex-start; }
-  .del { opacity: 1; }
+  .del { opacity: 0.85; }
 }
 </style>

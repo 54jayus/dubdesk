@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, type Health, type SystemStatus } from './api/client'
 import UiLayer from './components/UiLayer.vue'
+import { usePolling } from './composables'
 import { resetAuthCheck } from './router'
 import { theme, type Theme } from './ui'
 
 const route = useRoute()
 const router = useRouter()
+const ready = ref(false)
 const health = ref<Health | null>(null)
 const offline = ref(false)
 const status = ref<SystemStatus | null>(null)
@@ -15,7 +17,7 @@ const status = ref<SystemStatus | null>(null)
 const errorCount = computed(() => status.value?.alerts.filter((a) => a.level === 'error').length ?? 0)
 const alertCount = computed(() => status.value?.alerts.length ?? 0)
 const defaultEngine = computed(() => status.value?.engines.find((e) => e.is_default) ?? null)
-const bare = computed(() => route.name === 'login')
+const bare = computed(() => !ready.value || route.name === 'login')
 
 const NAV = [
   { to: '/projects', label: '文稿', match: ['projects', 'project'] },
@@ -27,17 +29,26 @@ const NAV = [
 const active = (m: string[]) => m.includes(String(route.name))
 
 // 当前页指示点在导航项之间滑动
+const sidebarEl = ref<HTMLElement | null>(null)
 const navEl = ref<HTMLElement | null>(null)
-const glide = ref({ x: 0, y: 0, show: false })
+const glide = ref({ x: 0, y: 0, w: 18, show: false })
 const glideAnim = ref(false) // 第一次定位不做动画，之后切换页面才滑动
+
+function syncBarHeight() {
+  if (!sidebarEl.value) return
+  document.documentElement.style.setProperty('--mobile-bar-h', `${sidebarEl.value.offsetHeight}px`)
+}
+
 async function moveGlide() {
   await nextTick()
+  syncBarHeight()
   const a = navEl.value?.querySelector<HTMLElement>('a.on')
-  glide.value = a ? { x: a.offsetLeft, y: a.offsetTop + a.offsetHeight / 2, show: true } : { ...glide.value, show: false }
+  glide.value = a
+    ? { x: a.offsetLeft, y: a.offsetTop + a.offsetHeight / 2, w: a.offsetWidth, show: true }
+    : { ...glide.value, show: false }
   if (a && !glideAnim.value) requestAnimationFrame(() => requestAnimationFrame(() => (glideAnim.value = true)))
 }
-watch(() => route.name, moveGlide)
-window.addEventListener('resize', moveGlide)
+watch(() => [route.name, ready.value], moveGlide)
 
 const THEMES: { id: Theme; label: string }[] = [
   { id: 'system', label: '跟随系统' },
@@ -46,6 +57,7 @@ const THEMES: { id: Theme; label: string }[] = [
 ]
 
 async function loadHealth() {
+  if (!ready.value) return
   try {
     health.value = await api.health()
     offline.value = false
@@ -61,30 +73,50 @@ async function loadHealth() {
   }
 }
 
+const healthPoll = usePolling(loadHealth, 30_000, { pauseWhenHidden: true })
+
 async function logout() {
   await api.logout()
   resetAuthCheck()
+  status.value = null
   router.push({ name: 'login' })
 }
 
 // 换页面时刷新一次，例如在「系统」页备份后，侧栏提醒立即更新
-watch(() => route.fullPath, loadHealth)
+watch(() => route.fullPath, () => {
+  if (ready.value) healthPoll.trigger()
+})
 
-onMounted(() => {
-  loadHealth()
-  moveGlide()
-  setInterval(loadHealth, 30_000)
+onMounted(async () => {
+  window.addEventListener('resize', moveGlide)
+  await router.isReady()
+  ready.value = true
+  await loadHealth()
+  await moveGlide()
+  healthPoll.start()
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', moveGlide)
 })
 </script>
 
 <template>
-  <a href="#main" class="sr-only">跳到正文</a>
+  <a href="#main" class="sr-only skip-link">跳到正文</a>
   <div v-if="!bare" class="shell">
-    <aside class="sidebar">
-      <router-link to="/projects" class="brand">DubDesk</router-link>
-      <div class="tagline">AI 配音工作台</div>
+    <aside ref="sidebarEl" class="sidebar">
+      <div class="brand-wrap">
+        <router-link to="/projects" class="brand">DubDesk</router-link>
+        <div class="tagline">AI 配音工作台</div>
+      </div>
+
       <nav ref="navEl" aria-label="主导航">
-        <span class="glide" :class="{ show: glide.show, anim: glideAnim }" :style="{ '--gx': glide.x + 'px', '--gy': glide.y + 'px' }" aria-hidden="true" />
+        <span
+          class="glide"
+          :class="{ show: glide.show, anim: glideAnim }"
+          :style="{ '--gx': glide.x + 'px', '--gy': glide.y + 'px', '--gw': glide.w + 'px' }"
+          aria-hidden="true"
+        />
         <router-link v-for="n in NAV" :key="n.to" :to="n.to" :class="{ on: active(n.match) }">{{ n.label }}</router-link>
       </nav>
 
@@ -92,6 +124,7 @@ onMounted(() => {
         <div class="status small">
           <div v-if="offline" class="st bad">服务端未连接</div>
           <template v-else-if="health">
+            <div v-if="health.dev_no_auth" class="st warnish" title="当前以 DEV_NO_AUTH 调试模式运行，仅本机免口令">调试免密（本机）</div>
             <div class="st" :class="defaultEngine?.loaded ? 'good' : ''"
               :title="defaultEngine?.loaded ? '模型已在显存中' : '模型未加载：下次生成时自动加载，需要等 1–4 分钟'">
               {{ defaultEngine?.name ?? health.default_engine }} · {{ defaultEngine?.loaded ? '已加载' : '未加载' }}
@@ -115,7 +148,7 @@ onMounted(() => {
       </router-view>
     </main>
   </div>
-  <router-view v-else />
+  <router-view v-else-if="ready" />
   <UiLayer />
 </template>
 
@@ -129,7 +162,7 @@ nav { display: flex; flex-direction: column; gap: 2px; margin-top: 40px; positio
 .glide { position: absolute; left: -16px; top: 0; width: 6px; height: 6px; margin-top: -3px; border-radius: 50%; background: var(--text); opacity: 0; transform: translateY(var(--gy)); }
 .glide.anim { transition: transform 0.36s var(--ease-glide), opacity 0.2s; }
 .glide.show { opacity: 1; }
-nav a { font-family: var(--font-serif); font-size: 17px; color: var(--muted); padding: 5px 0; position: relative; transition: color 0.15s; }
+nav a { font-family: var(--font-serif); font-size: 17px; color: var(--muted); padding: 5px 0; position: relative; }
 nav a:hover { color: var(--text); text-decoration: none; }
 nav a.on { color: var(--text); }
 .foot { margin-top: auto; display: flex; flex-direction: column; gap: 12px; }
@@ -141,19 +174,29 @@ nav a.on { color: var(--text); }
 .st.bad::before { background: var(--danger); }
 .st.warnish { color: var(--warn); }
 .st.warnish::before { background: var(--warn); }
-.tools { gap: 4px; }
+.tools { gap: 4px; flex-wrap: nowrap; }
 .theme { padding: 3px 6px; font-size: 12.5px; background: transparent; border-color: transparent; color: var(--muted); }
 .theme:hover { border-color: var(--border); }
 .main { min-width: 0; }
 
 @media (max-width: 860px) {
   .shell { grid-template-columns: 1fr; }
-  .sidebar { position: sticky; z-index: 20; height: auto; flex-direction: row; align-items: center; gap: 16px; padding: 10px 16px; border-right: none; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
+  .sidebar {
+    position: sticky; z-index: 20; height: auto;
+    display: grid; grid-template-columns: 1fr auto; grid-template-areas: 'brand foot' 'nav nav';
+    align-items: center; gap: 6px 12px; padding: 10px 16px 0;
+    border-right: none; border-bottom: 1px solid var(--border);
+  }
+  .brand-wrap { grid-area: brand; display: flex; align-items: baseline; gap: 8px; }
   .brand { font-size: 20px; }
   .tagline, .status { display: none; }
-  nav { flex-direction: row; margin: 0; gap: 14px; }
-  nav a { font-size: 15px; white-space: nowrap; }
-  .glide { left: 0; top: auto; bottom: -6px; width: 18px; height: 2px; margin: 0; border-radius: 1px; transform: translateX(var(--gx)); }
-  .foot { margin: 0 0 0 auto; flex-direction: row; }
+  .foot { grid-area: foot; margin: 0; flex-direction: row; align-items: center; }
+  nav {
+    grid-area: nav; flex-direction: row; margin: 0; gap: 18px;
+    overflow-x: auto; overflow-y: hidden; scrollbar-width: none; padding-bottom: 8px;
+  }
+  nav a { font-size: 15px; white-space: nowrap; padding: 4px 0; }
+  .glide { left: 0; top: auto; bottom: 0; width: var(--gw); height: 2px; margin: 0; border-radius: 1px; transform: translateX(var(--gx)); }
+  .glide.anim { transition: transform 0.36s var(--ease-glide), width 0.36s var(--ease-glide), opacity 0.2s; }
 }
 </style>

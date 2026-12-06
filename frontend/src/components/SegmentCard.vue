@@ -1,15 +1,19 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { api, errorMessage, QC_LABELS, STATUS_LABELS, STYLE_LABELS, type RiskHint, type Segment, type SegmentAudio, type SegmentPatch, type Style } from '../api/client'
+import { buildSegmentPieces, type QCDiff } from '../segmentPieces'
 import { pinyinMarks, toast } from '../ui'
+import AudioPlayer from './AudioPlayer.vue'
 
 const props = defineProps<{ segment: Segment; locked: boolean; pinyinSupported: boolean }>()
-const emit = defineEmits<{ updated: [Segment]; regenerate: [Segment]; error: [string] }>()
+const emit = defineEmits<{ updated: [Segment]; regenerate: [Segment]; error: [string]; ended: [Segment] }>()
 
 const STYLE_EMOTION: Record<string, string> = {
   explanation: 'calm', question: 'curious', emphasis: 'emphatic', example: 'friendly', reasoning: 'steady', summary: 'confident',
 }
 
+const cardEl = ref<HTMLElement | null>(null)
+const mainPlayer = ref<InstanceType<typeof AudioPlayer> | null>(null)
 const draft = ref('')
 const saving = ref(false)
 const showVersions = ref(false)
@@ -26,50 +30,25 @@ watch(
   { immediate: true },
 )
 
-const spokenDiffers = computed(() => props.segment.text !== (props.segment.source_text || props.segment.text))
-interface QCDiff { type: 'missing' | 'extra' | 'changed'; start: number; end: number; expected: string; heard: string }
-interface Piece { text: string; cls: string; title: string }
+async function loadVersions() {
+  try {
+    versions.value = await api.segments.versions(props.segment.id)
+  } catch (e) {
+    emit('error', errorMessage(e))
+  }
+}
 
+watch(
+  () => props.segment.current_audio_id,
+  () => {
+    if (showVersions.value) void loadVersions()
+  },
+)
+
+const spokenDiffers = computed(() => props.segment.text !== (props.segment.source_text || props.segment.text))
 const asr = computed(() => (props.segment.current_audio?.qc?.asr ?? null) as null | { status: string; text: string; diffs: QCDiff[] })
 const diffs = computed(() => asr.value?.diffs ?? [])
-
-const DIFF_NOTES: Record<string, string> = { missing: '没读出来', changed: '读成了', extra: '多读了' }
-
-/** 朗读文本按字切开，标出风险提示（下划线）和 ASR 差异（红底） */
-const pieces = computed<Piece[]>(() => {
-  const text = props.segment.text
-  const marks = Array.from(text, () => ({ cls: new Set<string>(), notes: [] as string[] }))
-  for (const h of props.segment.hints ?? []) {
-    for (let i = h.start; i < h.end && i < text.length; i++) {
-      marks[i].cls.add(`marker hint-${h.kind}`)
-      marks[i].notes.push(h.note)
-    }
-  }
-  const extras = new Map<number, string>()
-  for (const d of diffs.value) {
-    if (d.type === 'extra') {
-      extras.set(d.start, (extras.get(d.start) ?? '') + d.heard)
-      continue
-    }
-    for (let i = d.start; i < d.end && i < text.length; i++) {
-      marks[i].cls.add('marker diff')
-      marks[i].notes.push(d.type === 'changed' ? `听到「${d.heard}」` : DIFF_NOTES[d.type])
-    }
-  }
-  const out: Piece[] = []
-  for (let i = 0; i <= text.length; i++) {
-    const extra = extras.get(i)
-    if (extra) out.push({ text: `+${extra}`, cls: 'marker diff extra', title: `多读了「${extra}」` })
-    if (i === text.length) break
-    const cls = [...marks[i].cls].sort().join(' ')
-    const title = [...new Set(marks[i].notes)].join('\n')
-    const last = out[out.length - 1]
-    if (last && last.cls === cls && last.title === title) last.text += text[i]
-    else out.push({ text: text[i], cls, title })
-  }
-  return out
-})
-
+const pieces = computed(() => buildSegmentPieces(props.segment.text, props.segment.hints ?? [], diffs.value))
 const showSpoken = computed(() => spokenDiffers.value || (props.segment.hints?.length ?? 0) > 0 || diffs.value.length > 0)
 
 /** 带建议读音的提示（多音字），逐条列出并提供一键锁定 */
@@ -77,7 +56,11 @@ const readingHints = computed(() => (props.segment.hints ?? []).filter((h) => h.
 const lockedPinyin = (word: string) => props.segment.pronunciations.find((p) => p.word === word)?.pinyin ?? null
 
 function hintTitle(h: RiskHint) {
-  const opts = (h.locks ?? []).map((l) => pinyinMarks(l.pinyin.split(' ')[l.word.indexOf(h.text)] ?? l.pinyin))
+  const opts = (h.locks ?? []).map((l) => {
+    const syllables = l.pinyin.trim().split(/\s+/)
+    const idx = l.word.indexOf(h.text)
+    return pinyinMarks(idx >= 0 && syllables[idx] ? syllables[idx] : l.pinyin)
+  })
   return opts.length === 1 ? `「${h.text}」这里应读 ${opts[0]}` : `「${h.text}」可能读 ${opts.join(' 或 ')}`
 }
 
@@ -101,6 +84,25 @@ async function patch(body: SegmentPatch): Promise<boolean> {
   } finally {
     saving.value = false
   }
+}
+
+async function patchNumber(field: 'speed' | 'pause_after_ms', min: number, max: number, e: Event) {
+  const input = e.target as HTMLInputElement
+  const raw = input.value.trim()
+  const val = Number(raw)
+  const fallback = props.segment[field]
+  if (!raw || Number.isNaN(val) || val < min || val > max) {
+    toast(`请输入 ${min}–${max} 之间的数`, 'error')
+    input.value = String(fallback)
+    return
+  }
+  const normalized = field === 'pause_after_ms' ? Math.round(val) : val
+  if (normalized === fallback) {
+    input.value = String(fallback)
+    return
+  }
+  const ok = await patch({ [field]: normalized })
+  if (!ok) input.value = String(fallback)
 }
 
 function saveText() {
@@ -131,13 +133,7 @@ function addPron() {
 
 async function toggleVersions() {
   showVersions.value = !showVersions.value
-  if (showVersions.value) {
-    try {
-      versions.value = await api.segments.versions(props.segment.id)
-    } catch (e) {
-      emit('error', errorMessage(e))
-    }
-  }
+  if (showVersions.value) await loadVersions()
 }
 
 async function selectVersion(v: SegmentAudio) {
@@ -147,6 +143,13 @@ async function selectVersion(v: SegmentAudio) {
     emit('error', errorMessage(e))
   }
 }
+
+function playAudio() {
+  cardEl.value?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+  mainPlayer.value?.play()
+}
+
+defineExpose({ playAudio })
 
 const VERSION_QC: Record<string, string> = { pass: '回检通过', minor: '回检有细小差异', fail: '回检未通过', unchecked: '未回检' }
 
@@ -160,32 +163,32 @@ const fmtTime = (s: string) => new Date(s).toLocaleTimeString('zh-CN', { hour12:
 </script>
 
 <template>
-  <div class="seg card" :class="{ saving }">
+  <div ref="cardEl" class="seg card" :class="{ saving }">
     <div class="seg-head row">
       <span class="idx">{{ segment.idx + 1 }}</span>
       <span class="badge" :class="segment.status">{{ STATUS_LABELS[segment.status] ?? segment.status }}</span>
       <span v-if="segment.qc_state" class="badge" :class="`qc-${segment.qc_state}`" :title="asr ? `识别：${asr.text}` : ''">{{ QC_LABELS[segment.qc_state] }}</span>
-      <select :value="segment.style" :disabled="locked" @change="setStyle">
+      <select :value="segment.style" :disabled="locked" aria-label="语气" @change="setStyle">
         <option v-for="(label, key) in STYLE_LABELS" :key="key" :value="key">{{ label }}</option>
       </select>
       <label class="inline">语速
         <input type="number" step="0.05" min="0.5" max="2" :value="segment.speed" :disabled="locked"
-          @change="patch({ speed: Number(($event.target as HTMLInputElement).value) })" />
+          @change="patchNumber('speed', 0.5, 2, $event)" />
       </label>
       <label class="inline">停顿
         <input type="number" step="50" min="0" max="5000" :value="segment.pause_after_ms" :disabled="locked"
-          @change="patch({ pause_after_ms: Number(($event.target as HTMLInputElement).value) })" />ms
+          @change="patchNumber('pause_after_ms', 0, 5000, $event)" />ms
       </label>
       <div class="spacer" />
       <span v-if="segment.current_audio" class="muted small">{{ segment.current_audio.duration.toFixed(1) }} 秒</span>
     </div>
 
-    <textarea v-model="draft" rows="2" :disabled="locked" @blur="saveText" />
+    <textarea v-model="draft" rows="2" :disabled="locked" aria-label="片段文本" @blur="saveText" />
     <div v-if="showSpoken" class="spoken small">
       <span class="muted">朗读文本：</span><span v-for="(p, i) in pieces" :key="i" :class="p.cls" :title="p.title">{{ p.text }}</span>
     </div>
     <ul v-if="readingHints.length" class="hints">
-      <li v-for="h in readingHints" :key="h.start" class="row small">
+      <li v-for="h in readingHints" :key="`${h.kind}-${h.start}-${h.end}`" class="row small">
         <span class="hint-text">{{ hintTitle(h) }}</span>
         <span class="faint">听一下模型读得对不对，读错了就锁定：</span>
         <template v-for="l in h.locks" :key="l.word + l.pinyin">
@@ -208,34 +211,44 @@ const fmtTime = (s: string) => new Date(s).toLocaleTimeString('zh-CN', { hour12:
       <span class="muted">读音：</span>
       <span v-for="p in segment.pronunciations" :key="p.word" class="chip">
         {{ p.word }} <span class="muted">{{ pinyinMarks(p.pinyin) }}</span>
-        <button v-if="!locked" title="移除" @click="removePron(p.word)">×</button>
+        <button v-if="!locked" title="移除" :aria-label="`移除 ${p.word} 读音`" @click="removePron(p.word)">×</button>
       </span>
       <span v-if="segment.pronunciations.length && !pinyinSupported" class="muted">（当前引擎不支持读音控制，仅作校对提示）</span>
       <template v-if="addingPron">
-        <input v-model="pronWord" placeholder="词语" style="width: 80px" />
-        <input v-model="pronPinyin" placeholder="chong2 gen1" style="width: 120px" @keyup.enter="addPron" />
+        <input v-model="pronWord" placeholder="词语" aria-label="词语" style="width: 80px" />
+        <input v-model="pronPinyin" placeholder="chong2 gen1" aria-label="带声调拼音" style="width: 120px" @keyup.enter="addPron" />
         <button class="btn small" @click="addPron">添加</button>
         <button class="btn small link" @click="addingPron = false">取消</button>
       </template>
       <button v-else-if="!locked" class="btn small link" @click="addingPron = true">+ 标注读音</button>
     </div>
 
-    <div v-for="w in allWarnings" :key="w" class="warn">{{ w }}</div>
+    <div v-for="(w, i) in allWarnings" :key="`${i}-${w}`" class="warn">{{ w }}</div>
 
-    <div class="row">
-      <audio v-if="segment.current_audio_id" :key="segment.current_audio_id" controls preload="none" :src="api.audioUrl(segment.current_audio_id)" />
+    <div class="row audio-row">
+      <AudioPlayer
+        v-if="segment.current_audio_id"
+        ref="mainPlayer"
+        :key="segment.current_audio_id"
+        class="seg-player"
+        :src="api.audioUrl(segment.current_audio_id)"
+        :duration="segment.current_audio?.duration ?? 0"
+        @ended="emit('ended', segment)"
+      />
       <span v-else class="muted small">尚未生成</span>
       <div class="spacer" />
-      <button class="btn small" :disabled="locked" @click="emit('regenerate', segment)">{{ segment.current_audio_id ? '重新生成' : '生成' }}</button>
-      <button v-if="segment.current_audio_id" class="btn small" @click="toggleVersions">版本</button>
+      <div class="row seg-actions">
+        <button class="btn small" :disabled="locked" @click="emit('regenerate', segment)">{{ segment.current_audio_id ? '重新生成' : '生成' }}</button>
+        <button v-if="segment.current_audio_id" class="btn small" @click="toggleVersions">{{ showVersions ? '收起版本' : '版本' }}</button>
+      </div>
     </div>
 
     <div v-if="showVersions" class="versions">
       <div v-for="v in versions" :key="v.id" class="row small version" :class="{ current: v.id === segment.current_audio_id }">
         <span>#{{ v.id }}</span>
-        <span class="muted">{{ fmtTime(v.created_at) }} · {{ v.engine_id }} · {{ v.duration.toFixed(1) }}秒 · 种子 {{ v.seed }}<template v-if="v.synth_seconds"> · 合成用时 {{ v.synth_seconds.toFixed(1) }} 秒（实时率 {{ (v.synth_seconds / v.duration).toFixed(2) }}）</template></span>
+        <span class="muted">{{ fmtTime(v.created_at) }} · {{ v.engine_id }} · {{ v.duration.toFixed(1) }}秒 · 种子 {{ v.seed }}<template v-if="v.synth_seconds && v.duration > 0"> · 合成用时 {{ v.synth_seconds.toFixed(1) }} 秒（实时率 {{ (v.synth_seconds / v.duration).toFixed(2) }}）</template></span>
         <span v-if="versionQC(v)" class="muted" :title="versionQC(v)!.heard">{{ versionQC(v)!.label }}</span>
-        <audio controls preload="none" :src="api.audioUrl(v.id)" />
+        <AudioPlayer compact :src="api.audioUrl(v.id)" :duration="v.duration" />
         <span v-if="v.id === segment.current_audio_id" class="badge done">当前</span>
         <button v-else class="btn small" @click="selectVersion(v)">使用此版本</button>
       </div>
@@ -256,7 +269,9 @@ const fmtTime = (s: string) => new Date(s).toLocaleTimeString('zh-CN', { hour12:
 select { padding: 2px 6px; }
 .spoken { padding: 2px 0; line-height: 1.9; font-size: 13.5px; }
 .prons { gap: 6px; }
-.versions { border-top: 1px dashed var(--border); padding-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.audio-row .seg-player { flex: 0 1 320px; min-width: 220px; }
+.seg-actions { gap: 6px; }
+.versions { border-top: 1px dashed var(--border); padding-top: 8px; display: flex; flex-direction: column; gap: 8px; }
 .version.current { font-weight: 500; }
 .hint-polyphone { --marker: var(--hl-warn); cursor: help; }
 .hint-letters { --marker: var(--hl-info); cursor: help; }
@@ -265,4 +280,8 @@ select { padding: 2px 6px; }
 .hints .hint-text { color: var(--warn); font-weight: 500; }
 .diff.extra { font-size: 12px; padding: 0 2px; margin: 0 1px; }
 .qc { gap: 6px; }
+@media (max-width: 760px) {
+  .seg { padding: 14px 14px; }
+  .audio-row .seg-player { flex: 1 1 100%; min-width: 0; width: 100%; }
+}
 </style>

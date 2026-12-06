@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, errorMessage, type GeneralPatch, type GeneralSettings, type McpSettings } from '../api/client'
+import { usePolling } from '../composables'
 import { confirmDialog, copyText, toast } from '../ui'
 
 const route = useRoute()
@@ -34,9 +35,13 @@ async function load() {
 // ---- 标签下划线滑动 ----
 const tabsEl = ref<HTMLElement | null>(null)
 const line = ref({ x: 0, w: 0 })
+const tabsOverflow = ref(false)
 async function moveLine() {
   await nextTick()
-  const b = tabsEl.value?.querySelector<HTMLElement>('button.on')
+  const el = tabsEl.value
+  if (!el) return
+  tabsOverflow.value = el.scrollWidth - el.clientWidth > 2
+  const b = el.querySelector<HTMLElement>('button.on')
   if (b) line.value = { x: b.offsetLeft, w: b.offsetWidth }
 }
 watch(tab, moveLine)
@@ -84,15 +89,15 @@ async function regenerate() {
 }
 
 const fmtTime = (t: string) => new Date(t).toLocaleTimeString('zh-CN', { hour12: false })
-let timer: number | undefined
 async function refreshCalls() {
-  if (tab.value !== 'ai' || document.hidden) return
+  if (tab.value !== 'ai') return
   try {
     mcp.value = await api.settings.mcp()
   } catch {
     /* 下次再试 */
   }
 }
+const callsPoll = usePolling(refreshCalls, 5000, { pauseWhenHidden: true })
 
 // ---- 通用设置：开关和下拉框改了就保存 ----
 async function save(body: GeneralPatch, message = '已保存') {
@@ -105,13 +110,16 @@ async function save(body: GeneralPatch, message = '已保存') {
     return false
   }
 }
-function saveNumber(key: keyof GeneralPatch, e: Event) {
+async function saveNumber(key: keyof GeneralPatch, e: Event) {
   const input = e.target as HTMLInputElement
+  const fallback = general.value ? (general.value as Record<string, unknown>)[key] : ''
   if (!input.checkValidity()) {
     toast(`请输入 ${input.min}–${input.max} 之间的数`, 'error')
+    input.value = String(fallback ?? '')
     return
   }
-  save({ [key]: Number(input.value) } as GeneralPatch)
+  const ok = await save({ [key]: Number(input.value) } as GeneralPatch)
+  if (!ok) input.value = String(fallback ?? '')
 }
 
 // ---- 云端 LLM ----
@@ -182,13 +190,21 @@ async function saveLlm() {
 
 // ---- 访问口令 ----
 const pw = reactive({ current: '', next: '', again: '' })
+const pwBusy = ref(false)
 const pwError = computed(() => {
   if (!pw.next) return ''
-  if (pw.next.length < 6) return '新口令至少 6 位'
+  if (pw.next.trim().length < 6) return '新口令至少 6 位'
   if (pw.again && pw.again !== pw.next) return '两次输入不一致'
   return ''
 })
+const canChangePw = computed(() => {
+  if (pwBusy.value || !pw.next || pw.next !== pw.again || !!pwError.value) return false
+  if (general.value?.access_token_set && !pw.current) return false
+  return true
+})
 async function changePassword() {
+  if (!canChangePw.value) return
+  pwBusy.value = true
   try {
     await api.settings.changeAccessToken(pw.current, pw.next)
     Object.assign(pw, { current: '', next: '', again: '' })
@@ -196,15 +212,20 @@ async function changePassword() {
     general.value = await api.settings.general()
   } catch (e) {
     toast(errorMessage(e), 'error')
+  } finally {
+    pwBusy.value = false
   }
 }
 
 onMounted(async () => {
+  window.addEventListener('resize', moveLine)
   await load()
-  moveLine()
-  timer = window.setInterval(refreshCalls, 5000)
+  await moveLine()
+  callsPoll.start()
 })
-onBeforeUnmount(() => clearInterval(timer))
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', moveLine)
+})
 </script>
 
 <template>
@@ -216,9 +237,11 @@ onBeforeUnmount(() => clearInterval(timer))
       </div>
     </header>
 
-    <div ref="tabsEl" class="tabs" role="tablist">
-      <button v-for="t in TABS" :key="t.id" role="tab" :aria-selected="tab === t.id" :class="{ on: tab === t.id }" @click="setTab(t.id)">{{ t.label }}</button>
-      <span class="line" :style="{ transform: `translateX(${line.x}px)`, width: line.w + 'px' }" />
+    <div class="tabs-wrap" :class="{ overflow: tabsOverflow }">
+      <div ref="tabsEl" class="tabs" role="tablist">
+        <button v-for="t in TABS" :key="t.id" role="tab" :aria-selected="tab === t.id" :class="{ on: tab === t.id }" @click="setTab(t.id)">{{ t.label }}</button>
+        <span class="line" :style="{ transform: `translateX(${line.x}px)`, width: line.w + 'px' }" />
+      </div>
     </div>
 
     <div v-if="loadError" class="error">{{ loadError }}</div>
@@ -243,7 +266,7 @@ onBeforeUnmount(() => clearInterval(timer))
             <h3>允许 AI 客户端接入</h3>
             <p class="muted small">关闭后所有客户端都无法调用；令牌保持不变。</p>
           </div>
-          <label class="switch"><input type="checkbox" :checked="mcp.enabled" :disabled="busy" @change="setMcp(($event.target as HTMLInputElement).checked)" /><span /></label>
+          <label class="switch"><input type="checkbox" :checked="mcp.enabled" :disabled="busy" aria-label="允许 AI 客户端接入" @change="setMcp(($event.target as HTMLInputElement).checked)" /><span /></label>
         </div>
         <hr />
         <div class="setting">
@@ -270,12 +293,12 @@ onBeforeUnmount(() => clearInterval(timer))
 
       <div class="card block" :class="{ dim: !mcp.enabled }">
         <h3>配置客户端</h3>
-        <div class="seg-ctl" role="tablist">
-          <button v-for="s in mcp.snippets" :key="s.client" :class="{ on: client === s.client }" @click="client = s.client">{{ s.label }}</button>
+        <div class="seg-ctl" role="tablist" aria-label="AI 客户端类型">
+          <button v-for="s in mcp.snippets" :key="s.client" role="tab" :aria-selected="client === s.client" :class="{ on: client === s.client }" @click="client = s.client">{{ s.label }}</button>
         </div>
         <p class="muted small">{{ CLIENT_HINTS[client] }}</p>
         <div v-if="snippet" class="code">
-          <pre>{{ showToken ? snippet.text : snippet.text.replace(mcp.token, maskedToken) }}</pre>
+          <pre>{{ showToken ? snippet.text : snippet.text.replaceAll(mcp.token, maskedToken) }}</pre>
           <button class="btn small" @click="copyText(snippet.text, '配置已复制（含令牌）')">复制</button>
         </div>
       </div>
@@ -324,7 +347,7 @@ onBeforeUnmount(() => clearInterval(timer))
               <template v-else>尚未配置完成，预处理会使用规则。</template>
             </p>
           </div>
-          <label class="switch"><input type="checkbox" :checked="general.llm_enabled" @change="save({ llm_enabled: ($event.target as HTMLInputElement).checked })" /><span /></label>
+          <label class="switch"><input type="checkbox" :checked="general.llm_enabled" aria-label="使用云端 LLM" @change="save({ llm_enabled: ($event.target as HTMLInputElement).checked })" /><span /></label>
         </div>
         <hr />
         <div class="setting">
@@ -332,7 +355,7 @@ onBeforeUnmount(() => clearInterval(timer))
             <h3>发送前隐藏敏感信息</h3>
             <p class="muted small">手机号、邮箱、身份证号等替换成占位符再发送，返回后还原。</p>
           </div>
-          <label class="switch"><input type="checkbox" :checked="general.llm_mask_sensitive" @change="save({ llm_mask_sensitive: ($event.target as HTMLInputElement).checked })" /><span /></label>
+          <label class="switch"><input type="checkbox" :checked="general.llm_mask_sensitive" aria-label="发送前隐藏敏感信息" @change="save({ llm_mask_sensitive: ($event.target as HTMLInputElement).checked })" /><span /></label>
         </div>
       </div>
 
@@ -384,7 +407,7 @@ onBeforeUnmount(() => clearInterval(timer))
             <h3>默认合成引擎</h3>
             <p class="muted small">文稿没有单独指定引擎时使用。</p>
           </div>
-          <select :value="general.default_engine" @change="save({ default_engine: ($event.target as HTMLSelectElement).value })">
+          <select :value="general.default_engine" aria-label="默认合成引擎" @change="save({ default_engine: ($event.target as HTMLSelectElement).value })">
             <option v-for="e in general.engines" :key="String(e.id)" :value="String(e.id)">{{ e.name }}</option>
           </select>
         </div>
@@ -395,7 +418,7 @@ onBeforeUnmount(() => clearInterval(timer))
             <p class="muted small">生成后用语音识别核对漏字、多字和读错的字，需要额外约 1 GB 显存。</p>
             <p v-if="!general.asr_installed" class="small warn-text">{{ general.asr_reason }}</p>
           </div>
-          <label class="switch"><input type="checkbox" :checked="general.asr_enabled" :disabled="!general.asr_installed && !general.asr_enabled" @change="save({ asr_enabled: ($event.target as HTMLInputElement).checked })" /><span /></label>
+          <label class="switch"><input type="checkbox" :checked="general.asr_enabled" :disabled="!general.asr_installed && !general.asr_enabled" aria-label="ASR 回检" @change="save({ asr_enabled: ($event.target as HTMLInputElement).checked })" /><span /></label>
         </div>
         <hr />
         <div class="setting">
@@ -418,7 +441,7 @@ onBeforeUnmount(() => clearInterval(timer))
             <h3>空闲多久后卸载模型</h3>
             <p class="muted small">释放显存给其他程序；下次生成时重新加载（1–4 分钟）。0 表示不卸载。</p>
           </div>
-          <div class="row"><input type="number" min="0" max="1440" :value="general.engine_idle_unload_minutes" style="width: 90px" @change="saveNumber('engine_idle_unload_minutes', $event)" /><span class="muted">分钟</span></div>
+          <div class="row"><input type="number" min="0" max="1440" :value="general.engine_idle_unload_minutes" style="width: 90px" aria-label="空闲卸载分钟数" @change="saveNumber('engine_idle_unload_minutes', $event)" /><span class="muted">分钟</span></div>
         </div>
       </div>
     </section>
@@ -431,7 +454,7 @@ onBeforeUnmount(() => clearInterval(timer))
             <h3>自动备份间隔</h3>
             <p class="muted small">0 表示不自动备份。手动备份和恢复在「系统」页。</p>
           </div>
-          <div class="row"><input type="number" min="0" max="720" :value="general.backup_interval_hours" style="width: 90px" @change="saveNumber('backup_interval_hours', $event)" /><span class="muted">小时</span></div>
+          <div class="row"><input type="number" min="0" max="720" :value="general.backup_interval_hours" style="width: 90px" aria-label="自动备份间隔小时" @change="saveNumber('backup_interval_hours', $event)" /><span class="muted">小时</span></div>
         </div>
         <hr />
         <div class="setting">
@@ -439,7 +462,7 @@ onBeforeUnmount(() => clearInterval(timer))
             <h3>保留份数</h3>
             <p class="muted small">超过后删除最早的自动备份，手动备份不受影响。</p>
           </div>
-          <input type="number" min="1" max="100" :value="general.backup_keep" style="width: 90px" @change="saveNumber('backup_keep', $event)" />
+          <input type="number" min="1" max="100" :value="general.backup_keep" style="width: 90px" aria-label="备份保留份数" @change="saveNumber('backup_keep', $event)" />
         </div>
         <hr />
         <div class="setting">
@@ -447,7 +470,7 @@ onBeforeUnmount(() => clearInterval(timer))
             <h3>自动备份包含生成的音频</h3>
             <p class="muted small">音频可以重新生成，通常不必备份；包含后备份会大很多。</p>
           </div>
-          <label class="switch"><input type="checkbox" :checked="general.backup_include_audio" @change="save({ backup_include_audio: ($event.target as HTMLInputElement).checked })" /><span /></label>
+          <label class="switch"><input type="checkbox" :checked="general.backup_include_audio" aria-label="自动备份包含生成的音频" @change="save({ backup_include_audio: ($event.target as HTMLInputElement).checked })" /><span /></label>
         </div>
       </div>
     </section>
@@ -456,20 +479,21 @@ onBeforeUnmount(() => clearInterval(timer))
     <section v-else-if="tab === 'security'" class="panel">
       <form class="card block form narrow" @submit.prevent="changePassword">
         <h3>修改网页访问口令</h3>
-        <p class="muted small">修改后，所有设备都需要用新口令重新登录。AI 接入的令牌不受影响。</p>
+        <p class="muted small">修改后，当前浏览器会自动保持登录，其他设备需要用新口令重新登录。AI 接入的令牌不受影响。</p>
         <label v-if="general.access_token_set" class="field">当前口令<input v-model="pw.current" type="password" autocomplete="current-password" required /></label>
         <label class="field">新口令<input v-model="pw.next" type="password" autocomplete="new-password" minlength="6" required /></label>
         <label class="field">再输入一次<input v-model="pw.again" type="password" autocomplete="new-password" required /></label>
         <div v-if="pwError" class="small warn-text">{{ pwError }}</div>
-        <div class="row actions"><div class="spacer" /><button class="btn primary" :disabled="!pw.next || pw.next !== pw.again || !!pwError">修改口令</button></div>
+        <div class="row actions"><div class="spacer" /><button class="btn primary" :disabled="!canChangePw">{{ pwBusy ? '修改中…' : '修改口令' }}</button></div>
       </form>
     </section>
   </div>
 </template>
 
 <style scoped>
-.tabs { position: relative; display: flex; gap: 28px; box-shadow: inset 0 -1px 0 var(--border); margin: 28px 0 28px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
-.tabs button { border: none; background: none; padding: 10px 0 12px; cursor: pointer; color: var(--muted); font-size: 14.5px; white-space: nowrap; transition: color 0.15s; }
+.tabs-wrap { position: relative; margin: 28px 0; }
+.tabs { position: relative; display: flex; gap: 28px; box-shadow: inset 0 -1px 0 var(--border); overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.tabs button { border: none; background: none; padding: 10px 0 12px; cursor: pointer; color: var(--muted); font-size: 14.5px; white-space: nowrap; }
 .tabs button:hover, .tabs button.on { color: var(--text); }
 .tabs .line { position: absolute; left: 0; bottom: 0; height: 2px; background: var(--text); transition: transform 0.36s var(--ease-glide), width 0.36s var(--ease-glide); }
 .panel { display: flex; flex-direction: column; gap: 20px; animation: rise 0.32s var(--ease-out); }
@@ -498,11 +522,17 @@ onBeforeUnmount(() => clearInterval(timer))
 .bad { color: var(--danger); }
 .empty { padding: 24px 8px; }
 .form { gap: 16px; }
-.form.narrow { max-width: 480px; }
+.form.narrow { max-width: 520px; }
 .actions { margin-top: 4px; }
 .adv summary { cursor: pointer; }
 .warn-text { color: var(--warn); margin: 4px 0 0; }
+.tabs-wrap.overflow::after {
+  content: ''; position: absolute; top: 0; right: 0; bottom: 1px; width: 28px; pointer-events: none;
+  background: linear-gradient(to right, transparent, var(--bg));
+}
 @media (max-width: 760px) {
+  .tabs { gap: 18px; padding-right: 28px; }
+  .block { padding: 16px; }
   .setting { flex-direction: column; align-items: flex-start; gap: 10px; }
   .tools li { grid-template-columns: 1fr auto; }
   .tools li .muted { grid-column: 1 / -1; }
