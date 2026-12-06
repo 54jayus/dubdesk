@@ -17,19 +17,25 @@ import json
 import logging
 import re
 import secrets
+import shutil
+import tempfile
 import threading
+import time
 from collections import deque
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from fastapi import HTTPException
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp_types import ToolAnnotations
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from starlette.requests import Request
+from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
 from app.api import projects as projects_api
@@ -39,6 +45,7 @@ from app.mcp_tools.guide import GUIDE, INSTRUCTIONS
 from app.models import Job, Project, PronunciationEntry, Segment, Voice
 from app.schemas import ProjectIn, ProjectPatch, Pronunciation, SegmentDraft, SegmentPatch
 from app.services import app_settings
+from app.services import export as export_service
 from app.services.dictionary import check_entry, load_dictionary
 from app.services.qc.risk import risk_hints
 from app.services.text import fidelity
@@ -446,6 +453,59 @@ def _register_tools(srv: MCPServer) -> None:
                 for e in s.scalars(stmt.limit(200)).all()
             ]
 
+    @srv.tool(title="导出交付包", annotations=rw)
+    @_logged
+    def export_package(
+        project_id: int,
+        ctx: Context,
+        allow_stale: Annotated[bool, Field(description="有片段改过还没重新生成时仍然导出（会用旧音频）。须先征得用户同意")] = False,
+    ) -> dict[str, Any]:
+        """把文稿导出为交付包（整篇音频 + 按页时间轴 manifest.json + SRT 字幕 + 分段音频），格式见 docs/export-format.md。
+
+        全部片段生成后才能导出。返回一次性下载地址（地址本身带随机密钥，24 小时内直接 GET 即可，不需要令牌；也可以发给用户用浏览器打开）、
+        服务端文件路径，以及时长、分页时间、质检概况。每篇文稿保留最近 3 个交付包。
+        """
+        with session_scope() as s:
+            p = projects_api._get_project(s, project_id)
+            parts = projects_api._export_parts(s, p)
+            stale = [x.segment.idx + 1 for x in parts if projects_api._segment_out(s, x.segment).audio_stale]
+            if stale and not allow_stale:
+                raise ToolError(
+                    f"第 {', '.join(map(str, stale[:20]))} 段改过还没重新生成，导出的会是旧音频。"
+                    "先用 generate 生成这些片段；用户同意用旧音频时再传 allow_stale=true")
+            listen = [x.segment.idx + 1 for x in parts if _needs_listening(projects_api._segment_out(s, x.segment))]
+            voice = s.get(Voice, p.voice_id) if p.voice_id else None
+            name = f"p{p.id}_{datetime.now().strftime('%Y%m%d-%H%M%S')}_{secrets.token_hex(16)}.zip"
+            work = Path(tempfile.mkdtemp(dir=_exports_dir().parent / "tmp"))
+            try:
+                zpath = export_service.write_package(p, parts, voice.name if voice else None, work, "package")
+                dst = _exports_dir() / name
+                shutil.move(str(zpath), dst)
+                manifest = export_service.build_manifest(p, parts, voice.name if voice else None, None)
+            finally:
+                shutil.rmtree(work, ignore_errors=True)
+            _prune_exports(p.id)
+        host = (ctx.headers or {}).get("host")
+        qc: dict[str, int] = {}
+        for seg in manifest["segments"]:
+            qc[seg["qc"]] = qc.get(seg["qc"], 0) + 1
+        out: dict[str, Any] = {
+            "download_url": f"http://{host}{EXPORTS_PATH}/{name}" if host else f"{EXPORTS_PATH}/{name}",
+            "download_note": f"直接 GET 即可（如 curl -o 文件名.zip 地址），{EXPORTS_TTL_HOURS} 小时内有效；也可以把地址发给用户在浏览器里打开",
+            "server_path": str(dst),
+            "size_mb": round(dst.stat().st_size / 1e6, 1),
+            "duration": manifest["audio"]["duration"],
+            "segments": len(manifest["segments"]),
+            "sections": [{"label": x["label"], "start": x["start"], "end": x["end"]} for x in manifest["sections"]],
+            "qc": qc,
+        }
+        if stale:
+            out["stale_segments"] = stale
+        if listen:
+            out["needs_listening"] = listen
+            out["note"] = f"还有 {len(listen)} 段没人工试听（第 {', '.join(map(str, listen[:20]))} 段），交给用户前请提醒"
+        return out
+
     @srv.tool(title="加入词典", annotations=rw)
     @_logged
     def dictionary_add(
@@ -536,6 +596,51 @@ def build_mcp() -> tuple[MCPServer, Route]:
     )
     route = next(r for r in app.routes if getattr(r, "path", None) == MCP_PATH)
     return srv, Route(MCP_PATH, endpoint=_AuthGate(route.app), methods=["GET", "POST", "DELETE"])
+
+
+# ---- 交付包下载（export_package 生成） ------------------------------------------
+# 下载地址是一次性的能力链接：文件名带 128 位随机密钥，猜不到；24 小时后失效。
+# 不用 MCP 令牌，因为 AI 模型一般看不到客户端配置里的令牌，在另一台机器上也就没法下载。
+EXPORTS_PATH = "/mcp/exports"
+EXPORTS_KEEP = 3
+EXPORTS_TTL_HOURS = 24
+_EXPORT_NAME_RE = re.compile(r"^p(\d+)_\d{8}-\d{6}_[0-9a-f]{32}\.zip$")
+
+
+def _exports_dir() -> Path:
+    d = get_settings().storage_dir / "exports"
+    d.mkdir(parents=True, exist_ok=True)
+    (d.parent / "tmp").mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _prune_exports(project_id: int) -> None:
+    files = sorted(_exports_dir().glob(f"p{project_id}_*.zip"))
+    for f in files[:-EXPORTS_KEEP]:
+        f.unlink(missing_ok=True)
+
+
+def _needs_listening(seg: Any) -> bool:
+    """与网页「需要试听」一致（frontend/src/api/client.ts needsListening）。"""
+    return bool(seg.current_audio_id) and not seg.qc_ack and not seg.audio_stale and (
+        seg.qc_state in ("review", "unchecked") or bool(seg.hints) or any(w.startswith(UNHINTED_LOCK_PREFIX) for w in seg.warnings))
+
+
+def _serve_export(request: Request) -> Response:
+    name = request.path_params.get("name", "")
+    m = _EXPORT_NAME_RE.match(name)
+    path = _exports_dir() / name if m else None
+    ok = path is not None and path.is_file() and time.time() - path.stat().st_mtime <= EXPORTS_TTL_HOURS * 3600
+    if not ok or not token_cache.get()[0]:  # 关闭 AI 接入后链接也一起失效
+        return JSONResponse({"error": "交付包不存在、已过期或已被清理，重新调用 export_package"}, status_code=404)
+    with session_scope() as s:
+        p = s.get(Project, int(m.group(1)))
+        title = "".join(c for c in (p.title if p else "") if c not in '\\/:*?"<>|').strip() or "DubDesk"
+    return FileResponse(path, media_type="application/zip", filename=f"{title}_交付包.zip")
+
+
+def exports_route() -> Route:
+    return Route(EXPORTS_PATH + "/{name}", endpoint=_serve_export, methods=["GET"])
 
 
 def snippet_for(client: str, url: str, token: str) -> dict[str, Any]:

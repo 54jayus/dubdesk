@@ -6,6 +6,7 @@ DubDesk 把一篇文稿的配音结果导出为**交付包**：一个 zip，包�
 - 网页：文稿页「交付包」按钮（全部片段生成后可用）。
 - 接口：`POST /api/v1/projects/{id}/export?format=package` 下载 zip；
   `GET /api/v1/projects/{id}/timeline` 只返回清单（不打包音频），适合程序先查时间轴。
+- AI 助手（MCP）：`export_package` 工具在服务端生成交付包，返回一次性下载地址 `/mcp/exports/…`（地址带随机密钥，24 小时内直接 GET，不需要令牌；关闭 AI 接入后失效）；每篇文稿保留最近 3 个。
 - 机器可读的约定：[`shared/export.schema.json`](../shared/export.schema.json)（JSON Schema 2020-12），读取方可以用它校验。
 
 ## 包内文件

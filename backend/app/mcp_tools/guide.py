@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 INSTRUCTIONS = """你正在操作 DubDesk（本地部署的 AI 配音工作台）：文稿 → 分段预处理（断句、语气、语速、停顿、读音）→ 用克隆音色合成 → 自动质检 → 人工试听与导出。
-推荐流程：list_projects / get_project 了解现状 → 按 get_guide(topic="preprocess") 的规则分段 → 对全文调用一次 preview_reading → set_segments 一次写回 → 用户在网页上检查，或用 generate 生成。
+推荐流程：list_projects / get_project 了解现状 → 按 get_guide(topic="preprocess") 的规则分段 → 对全文调用一次 preview_reading → set_segments 一次写回 → 用户在网页上检查，或用 generate 生成 → 用户试听后用 export_package 导出交付包。
 第一次处理文稿前先调用 get_guide(topic="preprocess")。不确定某段怎么读时，用 preview_reading 查看系统实际会送给模型朗读的文本。
 会删除已生成音频的操作，必须先征得用户同意再带确认参数重试；用户拒绝后不要重复发起。"""
 
@@ -55,7 +55,13 @@ notes：提醒人工校对的事项（读音拿不准、公式有歧义），没
 get_project 返回每段的 qc_state：pass 通过 / retried 重试后通过 / review 待确认 / confirmed 已人工确认 / unchecked 未回检（未启用 ASR）。
 review 的片段带 asr（识别出的文字、差异），可据此判断是漏字、多字还是读错，再用 update_segment 改写原文或标注读音后重新 generate。
 字母串的差异先让用户试听确认：ASR 对逐个念的字母不准（会把 D 听成「地」），差异不一定是真错。
-ASR 查不出声调错误，hints 里的多音字提示需要人工试听确认。""",
+ASR 查不出声调错误，hints 里的多音字提示需要人工试听确认。
+片段带 audio_stale 表示改过还没重新生成，先 generate 再导出。
+
+# 导出（export_package）
+全部片段生成后可导出交付包：整篇音频 audio.wav + 按页时间轴 manifest.json + 字幕 subtitles.srt + 分段音频（格式见 DubDesk 仓库 docs/export-format.md）。
+返回 download_url（一次性链接，24 小时内直接 GET，不需要令牌，如 curl -o 标题_交付包.zip 地址；也可以发给用户在浏览器里打开）和服务端路径 server_path（与 DubDesk 同一台电脑时可直接读）。
+返回里有 needs_listening 时，说明还有片段没人工试听，交给用户前要提醒；有改过没重新生成的片段时会拒绝导出，用户同意用旧音频才传 allow_stale=true。""",
 }
 
 TOPICS = tuple(GUIDE)

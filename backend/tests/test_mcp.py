@@ -175,3 +175,49 @@ def test_set_segments_flags_unhinted_locks(client):
     seg = client.patch(f"/api/v1/segments/{seg['id']}", json={"pronunciations": []}).json()
     assert not any(w.startswith("试听：") for w in seg["warnings"])
     assert not any(w.startswith("试听：") for w in out["warnings"])
+
+
+def test_export_package(client):
+    """AI 导出交付包：生成后导出，凭 MCP 令牌下载；改过没重新生成的要先确认。"""
+    import io
+    import zipfile
+
+    from tests.test_export import _project_with_audio
+
+    project = _project_with_audio(client)
+    err, out = _call(client, "export_package", project_id=project["id"])
+    assert not err, out
+    assert out["segments"] == 5 and [s["label"] for s in out["sections"]] == ["第 1 页", "第 2 页", "第 3 页"]
+    assert out["download_url"].startswith("http://testserver/mcp/exports/p")
+    path = out["download_url"].removeprefix("http://testserver")
+    # 一次性链接：不需要令牌（AI 模型看不到客户端配置里的令牌），也可以发给用户在浏览器里打开
+    r = client.get(path)
+    assert r.status_code == 200 and "attachment" in r.headers["content-disposition"]
+    m = json.loads(zipfile.ZipFile(io.BytesIO(r.content)).read("manifest.json"))
+    assert m["format"] == "dubdesk.export" and len(m["segments"]) == 5
+    # 猜不到：去掉或改动密钥都不行；不能借路径读别的文件
+    assert client.get(path.rsplit("_", 1)[0] + ".zip").status_code == 404
+    assert client.get(path[:-6] + "00.zip").status_code == 404
+    assert client.get("/mcp/exports/..%2F..%2Fapp.db").status_code == 404
+    # 过期失效
+    import os
+    import time
+
+    from app.core.config import get_settings
+    f = get_settings().storage_dir / "exports" / path.rsplit("/", 1)[1]
+    old = time.time() - 25 * 3600
+    os.utime(f, (old, old))
+    assert client.get(path).status_code == 404
+
+    # 改过没重新生成：默认拒绝，用户同意后 allow_stale 才导出
+    seg = project["segments"][0]
+    client.patch(f"/api/v1/segments/{seg['id']}", json={"speed": 1.2})
+    err, msg = _call(client, "export_package", project_id=project["id"])
+    assert err and "第 1 段" in msg and "allow_stale" in msg
+    err, out = _call(client, "export_package", project_id=project["id"], allow_stale=True)
+    assert not err and out["stale_segments"] == [1]
+
+    # 每篇只保留最近 3 个
+    for _ in range(3):
+        _call(client, "export_package", project_id=project["id"], allow_stale=True)
+    assert len(list((get_settings().storage_dir / "exports").glob(f"p{project['id']}_*.zip"))) <= 3

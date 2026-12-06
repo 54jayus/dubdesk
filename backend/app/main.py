@@ -14,7 +14,7 @@ from app.core.config import APP_VERSION, get_settings
 from app.core.db import init_engine, session_scope
 from app.engines.registry import get_manager, init_manager
 from app.mcp_tools import build_mcp
-from app.mcp_tools.server import token_cache
+from app.mcp_tools.server import exports_route, token_cache
 from app.services import app_settings
 from app.services.dictionary import seed_if_empty
 from app.services.maintenance import Maintenance
@@ -93,6 +93,7 @@ def create_app() -> FastAPI:
     # MCP（AI 客户端接入）：路由须在网页静态文件之前注册
     app.state.mcp, mcp_route = build_mcp()
     app.router.routes.append(mcp_route)
+    app.router.routes.append(exports_route())
 
     api_prefix = "/api/v1"
     for module in (system, voices, text, projects, dictionary, audio, settings_api):
