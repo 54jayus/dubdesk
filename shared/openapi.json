@@ -3875,6 +3875,13 @@
           "qc_summary": {
             "$ref": "#/components/schemas/QCSummary"
           },
+          "sections": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectSection"
+            },
+            "type": "array",
+            "title": "Sections"
+          },
           "segments": {
             "items": {
               "$ref": "#/components/schemas/SegmentOut"
@@ -3979,6 +3986,33 @@
         },
         "type": "object",
         "title": "ProjectPatch"
+      },
+      "ProjectSection": {
+        "properties": {
+          "index": {
+            "type": "integer",
+            "title": "Index"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "segment_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Segment Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "index",
+          "label",
+          "segment_ids"
+        ],
+        "title": "ProjectSection",
+        "description": "原文里独占一行的 【…】 结构标记（如【第 3 页】）切出的一节，与交付包 manifest 的 sections 一致。"
       },
       "ProjectSummary": {
         "properties": {

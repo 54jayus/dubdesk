@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { needsListening } from '../src/api/client.ts'
 import { pinyinMarks, toneMark } from '../src/pinyin.ts'
+import { buildPageRows } from '../src/pageRows.ts'
 import { buildSegmentPieces } from '../src/segmentPieces.ts'
 
 test('toneMark and pinyinMarks handle standard, v/u:, ou, iu/ui, neutral tone', () => {
@@ -79,4 +80,27 @@ test('needsListening detects review, unchecked, hints, and listening warnings', 
     }),
     true,
   )
+})
+
+test('buildPageRows inserts page headers, counts listening segments, skips hidden pages', () => {
+  const segs = [1, 2, 3, 4, 5].map((id) => ({ id, listen: id === 2 || id === 5 }))
+  const sections = [
+    { index: 1, label: '第 1 页', segment_ids: [1, 2] },
+    { index: 3, label: '第 3 页', segment_ids: [3] },
+    { index: 4, label: '第 4 页', segment_ids: [4, 5] },
+  ]
+  const need = (s: { listen: boolean }) => s.listen
+  const rows = buildPageRows(segs, sections, segs, need)
+  assert.deepEqual(rows.map((r) => r.key), ['page-1', 'seg-1', 'seg-2', 'page-3', 'seg-3', 'page-4', 'seg-4', 'seg-5'])
+  const head = rows[0]
+  assert.ok(head.kind === 'page' && head.total === 2 && head.listen === 1)
+
+  // 只看需要试听的：第 3 页没有待听片段，分隔条不显示；计数仍按整页
+  const filtered = buildPageRows(segs.filter(need), sections, segs, need)
+  assert.deepEqual(filtered.map((r) => r.key), ['page-1', 'seg-2', 'page-4', 'seg-5'])
+  const p4 = filtered[2]
+  assert.ok(p4.kind === 'page' && p4.total === 2 && p4.listen === 1)
+
+  // 没有页码标记：不插分隔条
+  assert.deepEqual(buildPageRows(segs, [], segs, need).map((r) => r.kind), Array(5).fill('segment'))
 })

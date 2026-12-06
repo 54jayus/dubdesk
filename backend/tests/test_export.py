@@ -92,6 +92,13 @@ def test_package(client):
     srt = zf.read("subtitles.srt").decode("utf-8")
     assert srt.startswith("1\n00:00:00,000 --> ") and "IBQ约等于Vcc除以Rb" in srt
 
+    # 文稿接口的分页（网页按页显示用）与交付包一致
+    p = client.get(f"/api/v1/projects/{project['id']}").json()
+    by_index = {s["index"]: s["id"] for s in segs}
+    assert [(s["index"], s["label"], s["segment_ids"]) for s in p["sections"]] == [
+        (s["index"], s["label"], [by_index[i] for i in s["segments"]]) for s in sec
+    ]
+
     # 时间轴接口返回同一份清单（不打包音频）
     t = client.get(f"/api/v1/projects/{project['id']}/timeline").json()
     assert {k: v for k, v in t.items() if k != "generated_at"} == {k: v for k, v in m.items() if k != "generated_at"}

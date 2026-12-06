@@ -4,6 +4,7 @@ import { onBeforeRouteLeave } from 'vue-router'
 import SegmentCard from '../components/SegmentCard.vue'
 import { api, errorMessage, needsListening, STATUS_LABELS, type Engine, type ExportFormat, type Job, type Mode, type Project, type Subject, type Segment, type Voice } from '../api/client'
 import { usePolling } from '../composables'
+import { buildPageRows, sectionOfSegment, type PageSection } from '../pageRows'
 import { confirmDialog, toast } from '../ui'
 
 const props = defineProps<{ id: number }>()
@@ -48,6 +49,10 @@ const voiceProblem = computed(() => {
 const segments = computed(() => project.value?.segments ?? [])
 const onlySuspicious = ref(false)
 const visibleSegments = computed(() => (onlySuspicious.value ? segments.value.filter(needsListening) : segments.value))
+// 按页显示：原文里【第 N 页】这类标记切出的页（与交付包一致），在每页第一段前插分隔条
+const sections = computed(() => project.value?.sections ?? [])
+const pageOf = computed(() => sectionOfSegment(sections.value))
+const pageRows = computed(() => buildPageRows(visibleSegments.value, sections.value, segments.value, needsListening))
 const qcSummary = computed(() => {
   const count = (state: string) => segments.value.filter((s) => s.qc_state === state).length
   const parts = [
@@ -292,13 +297,36 @@ function onUpdated(seg: Segment) {
   lastSig = signature(project.value)
 }
 
+// 「从本页连播」：只连播这一页（筛选后可见的片段），播到页尾停下
+const pageScope = ref<number | null>(null)
+
+function pagePlayable(sec: PageSection) {
+  return visibleSegments.value.some((s) => s.current_audio_id && pageOf.value.get(s.id)?.index === sec.index)
+}
+
+function playPage(sec: PageSection) {
+  const first = visibleSegments.value.find((s) => s.current_audio_id && pageOf.value.get(s.id)?.index === sec.index)
+  if (!first) return
+  pageScope.value = sec.index
+  cardRefs.get(first.id)?.playAudio()
+}
+
 function onSegmentEnded(seg: Segment) {
-  if (!autoAdvance.value) return
+  if (!autoAdvance.value && pageScope.value == null) return
   const list = visibleSegments.value
   const idx = list.findIndex((s) => s.id === seg.id)
   if (idx < 0) return
   const next = list.slice(idx + 1).find((s) => !!s.current_audio_id)
-  if (next) cardRefs.get(next.id)?.playAudio()
+  const here = pageOf.value.get(seg.id)
+  const there = next ? pageOf.value.get(next.id) : undefined
+  if (pageScope.value != null && (!next || there?.index !== pageScope.value)) {
+    pageScope.value = null
+    if (here) toast(`${here.label}听完了`, 'ok')
+    return
+  }
+  if (!next) return
+  if (here && there && here.index !== there.index) toast(`进入${there.label}`)
+  cardRefs.get(next.id)?.playAudio()
 }
 
 async function saveTitle() {
@@ -479,22 +507,36 @@ onBeforeUnmount(() => {
             <input v-model="autoAdvance" type="checkbox" /> 自动连播下一段
           </label>
         </div>
+        <div v-if="originalDirty && sections.length" class="faint small">原文有未保存的修改，分页仍按已保存的原文显示。</div>
         <div v-if="job && (jobActive || job.failed)" class="progress"><div :style="{ width: progress + '%' }" /></div>
         <div v-if="job && job.failed" class="error small">{{ job.failed }} 段生成失败：{{ job.error }}</div>
       </section>
 
-      <SegmentCard
-        v-for="seg in visibleSegments"
-        :key="seg.id"
-        :ref="(el) => setCardRef(seg.id, el)"
-        :segment="seg"
-        :locked="jobActive"
-        :pinyin-supported="!!engine?.capabilities.pinyin_input"
-        @updated="onUpdated"
-        @regenerate="regenerate"
-        @ended="onSegmentEnded"
-        @error="(m: string) => (error = m)"
-      />
+      <template v-for="row in pageRows" :key="row.key">
+        <div v-if="row.kind === 'page'" class="page-head">
+          <h3>{{ row.section.label }}</h3>
+          <span class="muted small">{{ row.total }} 段</span>
+          <span v-if="row.listen" class="badge warning plain">{{ row.listen }} 段需试听</span>
+          <span class="spacer" />
+          <button
+            v-if="pagePlayable(row.section)"
+            class="btn small ghost"
+            :title="onlySuspicious ? '连播这一页需要试听的片段，播完这一页停下' : '连播这一页的片段，播完这一页停下'"
+            @click="playPage(row.section)"
+          >从本页连播</button>
+        </div>
+        <SegmentCard
+          v-else
+          :ref="(el) => setCardRef(row.segment.id, el)"
+          :segment="row.segment"
+          :locked="jobActive"
+          :pinyin-supported="!!engine?.capabilities.pinyin_input"
+          @updated="onUpdated"
+          @regenerate="regenerate"
+          @ended="onSegmentEnded"
+          @error="(m: string) => (error = m)"
+        />
+      </template>
       <div v-if="onlySuspicious && !visibleSegments.length" class="empty small">没有需要试听的片段 🎉</div>
     </div>
   </div>
@@ -521,6 +563,8 @@ onBeforeUnmount(() => {
 .toolbar { position: sticky; top: 0; z-index: 5; background: var(--bg); padding: 14px 0 12px; margin-top: 28px !important; display: flex; flex-direction: column; gap: 10px; border-bottom: 1px solid var(--border); }
 .export { gap: 4px; }
 .filters { gap: 16px; }
+.page-head { display: flex; align-items: baseline; gap: 10px; margin: 18px 0 -4px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+.page-head h3 { margin: 0; font-family: var(--font-serif); font-size: 18px; font-weight: 600; }
 .undo b { font-weight: 600; margin: 0 2px; }
 @media (max-width: 860px) {
   .title { font-size: 24px; }

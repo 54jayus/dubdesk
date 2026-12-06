@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from functools import lru_cache
 
 from app.services.text.fidelity import strip_punct
 
@@ -17,7 +18,7 @@ MIN_RUN = 3
 _SECTION_LINE_RE = re.compile(r"^\s*【([^】\n]*)】\s*$")
 
 
-@dataclass
+@dataclass(frozen=True)
 class Section:
     index: int  # 从 1 开始
     label: str  # 标记里的文字，如「第 1 页」
@@ -62,3 +63,22 @@ def assign_sections(original: str, segment_texts: list[str]) -> tuple[list[Secti
             prev = max(owner[hit], 1)  # 第一个标记之前的开场白算第一页
         out.append(prev)
     return sections, out
+
+
+@lru_cache(maxsize=64)
+def _assign_cached(original: str, segment_texts: tuple[str, ...]) -> tuple[tuple[Section, ...], tuple[int | None, ...]]:
+    sections, owners = assign_sections(original, list(segment_texts))
+    return tuple(sections), tuple(owners)
+
+
+def group_sections(original: str, segment_texts: list[str]) -> list[tuple[Section, list[int]]]:
+    """按页分组：[(标记, 落在这一页的片段下标)]，没有片段的标记不列出。
+
+    网页每隔几秒就会重新读取文稿，按「原文 + 片段文本」缓存，内容没变就不重新对齐。
+    """
+    sections, owners = _assign_cached(original, tuple(segment_texts))
+    groups: dict[int, list[int]] = {}
+    for i, owner in enumerate(owners):
+        if owner is not None:
+            groups.setdefault(owner, []).append(i)
+    return [(s, groups[s.index]) for s in sections if s.index in groups]

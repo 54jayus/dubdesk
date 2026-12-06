@@ -24,6 +24,7 @@ from app.schemas import (
     ProjectIn,
     ProjectOut,
     ProjectPatch,
+    ProjectSection,
     ProjectSummary,
     QCSummary,
     RiskHint,
@@ -40,6 +41,7 @@ from app.services.dictionary import load_dictionary
 from app.services.generation.service import GenerationError, create_job
 from app.services.qc.risk import risk_hints
 from app.services.text.pipeline import finalize
+from app.services.text.sections import group_sections
 from app.workers.generation import get_worker
 
 router = APIRouter(tags=["projects"], dependencies=[Depends(require_auth)])
@@ -100,7 +102,13 @@ def _project_out(session: Session, p: Project) -> ProjectOut:
         SnapshotInfo(created_at=x["created_at"], source=x["source"], segment_count=len(x["segments"]))
         for x in (p.segment_snapshots or [])
     ]
-    return ProjectOut(**base, original_text=p.original_text, segments=segments, qc_summary=qc, snapshots=snapshots)
+    sections = [
+        ProjectSection(index=sec.index, label=sec.label, segment_ids=[p.segments[i].id for i in idxs])
+        for sec, idxs in group_sections(p.original_text or "", [s.source_text for s in p.segments])
+    ]
+    return ProjectOut(
+        **base, original_text=p.original_text, segments=segments, qc_summary=qc, snapshots=snapshots, sections=sections,
+    )
 
 
 def _validate_refs(session: Session, voice_id: int | None, engine_id: str | None) -> None:

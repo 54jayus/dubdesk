@@ -1395,6 +1395,8 @@ export interface components {
             /** Snapshots */
             snapshots?: components["schemas"]["SnapshotInfo"][];
             qc_summary?: components["schemas"]["QCSummary"];
+            /** Sections */
+            sections?: components["schemas"]["ProjectSection"][];
             /** Segments */
             segments: components["schemas"]["SegmentOut"][];
         };
@@ -1412,6 +1414,18 @@ export interface components {
             engine_id?: string | null;
             /** Subject */
             subject?: ("general" | "math" | "electrical") | null;
+        };
+        /**
+         * ProjectSection
+         * @description 原文里独占一行的 【…】 结构标记（如【第 3 页】）切出的一节，与交付包 manifest 的 sections 一致。
+         */
+        ProjectSection: {
+            /** Index */
+            index: number;
+            /** Label */
+            label: string;
+            /** Segment Ids */
+            segment_ids: number[];
         };
         /** ProjectSummary */
         ProjectSummary: {

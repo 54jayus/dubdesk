@@ -336,10 +336,19 @@ class SnapshotInfo(BaseModel):
     segment_count: int
 
 
+class ProjectSection(BaseModel):
+    """原文里独占一行的 【…】 结构标记（如【第 3 页】）切出的一节，与交付包 manifest 的 sections 一致。"""
+
+    index: int  # 第几个标记，从 1 开始；没有片段的标记不列出，所以可能不连续
+    label: str  # 标记里的文字，如「第 3 页」
+    segment_ids: list[int]  # 落在这一节的片段，按顺序
+
+
 class ProjectOut(ProjectSummary):
     original_text: str
     snapshots: list[SnapshotInfo] = Field(default_factory=list)
     qc_summary: QCSummary = Field(default_factory=QCSummary)
+    sections: list[ProjectSection] = Field(default_factory=list)
     segments: list[SegmentOut]
 
 
