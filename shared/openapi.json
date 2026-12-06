@@ -4445,6 +4445,11 @@
             ],
             "title": "Qc State"
           },
+          "audio_stale": {
+            "type": "boolean",
+            "title": "Audio Stale",
+            "default": false
+          },
           "hints": {
             "items": {
               "$ref": "#/components/schemas/RiskHint"

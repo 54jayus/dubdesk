@@ -75,6 +75,30 @@ def compute_cache_key(
     return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
+def expected_cache_key(session: Session, settings: Settings, segment: Segment) -> str | None:
+    """按片段和文稿的当前设置，重新生成时会用的缓存键；引擎未启用时返回 None。
+
+    和当前音频的 cache_key 不同，说明片段改过（文字、读音、语气、语速、音色、引擎），音频已过时。
+    """
+    project: Project = segment.project
+    try:
+        engine = get_manager().get(project.engine_id or settings.default_engine)
+    except KeyError:
+        return None
+    caps = engine.capabilities()
+    voice = session.get(Voice, project.voice_id) if project.voice_id else None
+    ref, emo_ref = pick_references(voice, segment.style, caps)
+    apply_speed = (not caps.speed_control) and abs(segment.speed - 1.0) >= 0.01
+    return compute_cache_key(engine.id, engine.version, ref, segment, apply_speed, emo_ref)
+
+
+def audio_stale(session: Session, settings: Settings, segment: Segment, audio: SegmentAudio | None) -> bool:
+    if audio is None:
+        return False
+    key = expected_cache_key(session, settings, segment)
+    return key is not None and key != audio.cache_key
+
+
 @dataclass
 class SynthesisOutcome:
     audio: SegmentAudio
@@ -102,6 +126,11 @@ def synthesize_segment(session: Session, settings: Settings, segment: Segment, f
     key = compute_cache_key(engine.id, engine.version, ref, segment, apply_speed, emo_ref)
 
     if not force:
+        # 当前音频已经是这套设置生成的：保留它（可能是人工选的版本、已确认听过），不换成别的缓存版本
+        current = session.get(SegmentAudio, segment.current_audio_id) if segment.current_audio_id else None
+        if current is not None and current.cache_key == key and storage_path(settings, current.processed_path).exists():
+            segment.status = "done"
+            return SynthesisOutcome(current, True)
         cached = [
             a for a in session.scalars(
                 select(SegmentAudio).where(SegmentAudio.segment_id == segment.id, SegmentAudio.cache_key == key)

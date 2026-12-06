@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { api, errorMessage, QC_LABELS, STATUS_LABELS, STYLE_LABELS, type RiskHint, type Segment, type SegmentAudio, type SegmentPatch, type Style } from '../api/client'
+import { api, errorMessage, needsListening, QC_LABELS, STATUS_LABELS, STYLE_LABELS, type RiskHint, type Segment, type SegmentAudio, type SegmentPatch, type Style } from '../api/client'
 import { buildSegmentPieces, type QCDiff } from '../segmentPieces'
 import { pinyinMarks, toast } from '../ui'
 import AudioPlayer from './AudioPlayer.vue'
@@ -67,8 +67,17 @@ function hintTitle(h: RiskHint) {
 function lock(word: string, pinyin: string) {
   const rest = props.segment.pronunciations.filter((p) => p.word !== word)
   patch({ pronunciations: [...rest, { word, pinyin }] }).then((ok) => {
-    if (ok) toast(props.pinyinSupported ? `已锁定「${word}」读 ${pinyinMarks(pinyin)}，重新生成后生效` : `已标记「${word}」读 ${pinyinMarks(pinyin)}（当前引擎不支持读音控制）`)
+    if (ok) toast(props.pinyinSupported ? `已锁定「${word}」读 ${pinyinMarks(pinyin)}，点「重新生成」后生效` : `已标记「${word}」读 ${pinyinMarks(pinyin)}（当前引擎不支持读音控制）`)
   })
+}
+
+// 试听：听过没问题就标记，片段从「需要试听」里去掉；重新生成或换版本后自动清掉
+const canMarkListened = computed(() => needsListening(props.segment) && props.segment.qc_state !== 'review')
+const listened = computed(() => props.segment.qc_ack && !!props.segment.current_audio_id && props.segment.qc_state !== 'confirmed')
+
+async function markListened(ack: boolean) {
+  if (!(await patch({ qc_ack: ack }))) return
+  if (ack) toast(`第 ${props.segment.idx + 1} 段已标为听过`, 'ok', { action: { label: '撤销', run: () => void patch({ qc_ack: false }) } })
 }
 
 const allWarnings = computed(() => [...props.segment.warnings, ...(props.segment.current_audio?.warnings ?? [])])
@@ -167,7 +176,9 @@ const fmtTime = (s: string) => new Date(s).toLocaleTimeString('zh-CN', { hour12:
     <div class="seg-head row">
       <span class="idx">{{ segment.idx + 1 }}</span>
       <span class="badge" :class="segment.status">{{ STATUS_LABELS[segment.status] ?? segment.status }}</span>
-      <span v-if="segment.qc_state" class="badge" :class="`qc-${segment.qc_state}`" :title="asr ? `识别：${asr.text}` : ''">{{ QC_LABELS[segment.qc_state] }}</span>
+      <span v-if="segment.audio_stale" class="badge warning" title="文字、读音、语气、语速或音色改过，当前音频还是旧的；重新生成后才会用到新的设置">待重新生成</span>
+      <span v-else-if="segment.qc_state" class="badge" :class="`qc-${segment.qc_state}`" :title="asr ? `识别：${asr.text}` : ''">{{ QC_LABELS[segment.qc_state] }}</span>
+      <span v-if="listened && !segment.audio_stale" class="badge ok plain">✓ 已听</span>
       <select :value="segment.style" :disabled="locked" aria-label="语气" @change="setStyle">
         <option v-for="(label, key) in STYLE_LABELS" :key="key" :value="key">{{ label }}</option>
       </select>
@@ -203,7 +214,7 @@ const fmtTime = (s: string) => new Date(s).toLocaleTimeString('zh-CN', { hour12:
       <span class="muted">识别结果：</span><span>{{ asr?.text || '（未识别）' }}</span>
       <span v-if="segment.current_audio?.qc?.audio_ok === false" class="muted">（音频指标异常，未做识别）</span>
       <div class="spacer" />
-      <button v-if="segment.qc_state === 'review'" class="btn small" :disabled="locked" title="试听后确认没问题" @click="patch({ qc_ack: true })">确认无误</button>
+      <button v-if="segment.qc_state === 'review'" class="btn small" :disabled="locked" title="试听后确认没问题" @click="markListened(true)">确认无误</button>
       <button v-else class="btn small link" :disabled="locked" @click="patch({ qc_ack: false })">撤销确认</button>
     </div>
 
@@ -238,7 +249,9 @@ const fmtTime = (s: string) => new Date(s).toLocaleTimeString('zh-CN', { hour12:
       <span v-else class="muted small">尚未生成</span>
       <div class="spacer" />
       <div class="row seg-actions">
-        <button class="btn small" :disabled="locked" @click="emit('regenerate', segment)">{{ segment.current_audio_id ? '重新生成' : '生成' }}</button>
+        <button v-if="canMarkListened" class="btn small" :disabled="locked" title="听过了，读得没问题：从「需要试听」里去掉" @click="markListened(true)">✓ 听过了</button>
+        <button v-else-if="listened" class="btn small link" :disabled="locked" @click="markListened(false)">撤销已听</button>
+        <button class="btn small" :class="{ primary: segment.audio_stale }" :disabled="locked" @click="emit('regenerate', segment)">{{ segment.current_audio_id ? '重新生成' : '生成' }}</button>
         <button v-if="segment.current_audio_id" class="btn small" @click="toggleVersions">{{ showVersions ? '收起版本' : '版本' }}</button>
       </div>
     </div>

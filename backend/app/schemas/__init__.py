@@ -284,6 +284,8 @@ class SegmentOut(ORM):
     qc_ack: bool = False
     # 质检结论：pass 通过 / retried 重试后通过 / review 待确认 / confirmed 已人工确认 / unchecked 未回检
     qc_state: QCState | None = None
+    # 片段改过（文字、读音、语气、语速、音色、引擎）但还没重新生成：当前音频是旧设置的
+    audio_stale: bool = False
     hints: list[RiskHint] = Field(default_factory=list)
 
 

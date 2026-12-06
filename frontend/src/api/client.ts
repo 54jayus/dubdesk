@@ -55,15 +55,26 @@ export const QC_LABELS: Record<string, string> = {
   unchecked: '未回检',
 }
 
-/** 需要人工试听的片段：回检未通过、没做回检、有多音字等风险提示，或 AI 锁定了系统没有提示的读音（警告以「试听：」开头） */
+/**
+ * 需要人工试听的片段：回检未通过、没做回检、有多音字等风险提示，或 AI 锁定了系统没有提示的读音（警告以「试听：」开头）。
+ * 已标为听过（qc_ack）的不算；改过还没重新生成的（audio_stale）先要重新生成，听旧音频没有意义，也不算。
+ * 重新生成或换版本后 qc_ack 会清掉，新音频重新算作待听。
+ */
 export function needsListening(s: S['SegmentOut']): boolean {
   return (
     !!s.current_audio_id &&
+    !s.qc_ack &&
+    !s.audio_stale &&
     (s.qc_state === 'review' ||
       s.qc_state === 'unchecked' ||
       (s.hints?.length ?? 0) > 0 ||
       s.warnings.some((w) => w.startsWith('试听：')))
   )
+}
+
+/** 需要生成的片段：还没有音频，或改过之后音频已过时 */
+export function needsGeneration(s: S['SegmentOut']): boolean {
+  return !s.current_audio_id || !!s.audio_stale
 }
 
 export const STATUS_LABELS: Record<string, string> = {

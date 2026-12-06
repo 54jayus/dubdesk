@@ -38,7 +38,7 @@ from app.schemas import (
 from app.services import export as export_service
 from app.services.audio import ffmpeg, processing
 from app.services.dictionary import load_dictionary
-from app.services.generation.service import GenerationError, create_job
+from app.services.generation.service import GenerationError, audio_stale, create_job
 from app.services.qc.risk import risk_hints
 from app.services.text.pipeline import finalize
 from app.services.text.sections import group_sections
@@ -80,6 +80,7 @@ def _segment_out(session: Session, seg: Segment) -> SegmentOut:
     if audio:
         out.current_audio = SegmentAudioOut.model_validate(audio)
     out.qc_state = _qc_state(seg, audio)
+    out.audio_stale = audio_stale(session, get_settings(), seg, audio)
     out.hints = [RiskHint(**h) for h in risk_hints(seg.text, seg.pronunciations)]
     return out
 

@@ -73,6 +73,19 @@ async def lifespan(app: FastAPI):
     asr.shutdown()
 
 
+class WebFiles(StaticFiles):
+    """网页静态文件。assets/ 下的文件名带内容哈希，可长期缓存；index.html 等每次都向服务器确认，
+    否则升级后浏览器可能还在用旧的 index.html，加载旧版界面。"""
+
+    async def get_response(self, path: str, scope):  # noqa: ANN001
+        response = await super().get_response(path, scope)
+        if path.replace("\\", "/").startswith("assets/"):  # Windows 上 path 是反斜杠分隔
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        else:
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(title="DubDesk", version=APP_VERSION, lifespan=lifespan)
@@ -91,7 +104,7 @@ def create_app() -> FastAPI:
         return JSONResponse(status_code=500, content={"detail": str(exc)})
 
     if settings.frontend_dist.is_dir():
-        app.mount("/", StaticFiles(directory=settings.frontend_dist, html=True), name="web")
+        app.mount("/", WebFiles(directory=settings.frontend_dist, html=True), name="web")
     else:
 
         @app.get("/", include_in_schema=False)

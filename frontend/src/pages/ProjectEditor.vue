@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import SegmentCard from '../components/SegmentCard.vue'
-import { api, errorMessage, needsListening, STATUS_LABELS, type Engine, type ExportFormat, type Job, type Mode, type Project, type Subject, type Segment, type Voice } from '../api/client'
+import { api, errorMessage, needsGeneration, needsListening, STATUS_LABELS, type Engine, type ExportFormat, type Job, type Mode, type Project, type Subject, type Segment, type Voice } from '../api/client'
 import { usePolling } from '../composables'
 import { buildPageRows, sectionOfSegment, type PageSection } from '../pageRows'
 import { confirmDialog, toast } from '../ui'
@@ -48,7 +48,10 @@ const voiceProblem = computed(() => {
 })
 const segments = computed(() => project.value?.segments ?? [])
 const onlySuspicious = ref(false)
-const visibleSegments = computed(() => (onlySuspicious.value ? segments.value.filter(needsListening) : segments.value))
+// 「只看需要试听的」也保留待重新生成的片段：刚锁了读音的片段不能一下子从眼前消失
+const visibleSegments = computed(() =>
+  onlySuspicious.value ? segments.value.filter((s) => needsListening(s) || s.audio_stale) : segments.value,
+)
 // 按页显示：原文里【第 N 页】这类标记切出的页（与交付包一致），在每页第一段前插分隔条
 const sections = computed(() => project.value?.sections ?? [])
 const pageOf = computed(() => sectionOfSegment(sections.value))
@@ -68,6 +71,13 @@ const etaText = computed(() => {
   return s < 60 ? '预计还需不到 1 分钟' : `预计还需约 ${Math.round(s / 60)} 分钟`
 })
 const doneCount = computed(() => segments.value.filter((s) => s.current_audio_id).length)
+const staleCount = computed(() => segments.value.filter((s) => s.audio_stale).length)
+const toGenerate = computed(() => segments.value.filter(needsGeneration))
+const generateLabel = computed(() => {
+  if (!doneCount.value) return '生成全部'
+  const n = toGenerate.value.length
+  return n ? `生成 ${n} 段` : '全部已生成'
+})
 const progress = computed(() => (job.value && job.value.total ? Math.round(((job.value.done + job.value.failed) / job.value.total) * 100) : 0))
 
 // ---- 标题自适应折行 ----
@@ -251,10 +261,11 @@ async function runPreprocess() {
   }
 }
 
+// 只生成还没有音频或改过的片段；已经是当前设置生成的片段（包括手选的版本）保持不动
 async function generateAll() {
   error.value = ''
   try {
-    track(await api.projects.generate(props.id))
+    track(await api.projects.generate(props.id, doneCount.value ? toGenerate.value.map((s) => s.id) : null))
   } catch (e) {
     fail(e)
   }
@@ -280,6 +291,15 @@ async function cancel() {
 
 async function exportAs(format: ExportFormat) {
   if (!project.value) return
+  if (staleCount.value) {
+    const ok = await confirmDialog({
+      title: `有 ${staleCount.value} 段改过还没重新生成`,
+      message: '这些片段导出的会是修改之前的旧音频。建议先点「生成」更新后再导出。',
+      confirmText: '仍然导出旧音频',
+      cancelText: '先去生成',
+    })
+    if (!ok) return
+  }
   exporting.value = format
   try {
     await api.projects.export(props.id, format, project.value.title)
@@ -478,14 +498,20 @@ onBeforeUnmount(() => {
       <section v-if="segments.length" class="toolbar">
         <div class="row">
           <h2>片段</h2>
-          <span class="muted small">已生成 {{ doneCount }} / {{ segments.length }}<template v-if="qcSummary"> · {{ qcSummary }}</template></span>
+          <span class="muted small">已生成 {{ doneCount }} / {{ segments.length }}<template v-if="qcSummary"> · {{ qcSummary }}</template><template v-if="staleCount"> · <span class="stale">{{ staleCount }} 段待重新生成</span></template></span>
           <div class="spacer" />
           <template v-if="jobActive">
             <span class="badge running">{{ STATUS_LABELS[job!.status] }} {{ job!.done + job!.failed }}/{{ job!.total }}</span>
             <span v-if="etaText" class="muted small">{{ etaText }}</span>
             <button class="btn small" @click="cancel">取消</button>
           </template>
-          <button class="btn primary" :disabled="jobActive || !!voiceProblem" @click="generateAll">生成全部</button>
+          <button
+            class="btn"
+            :class="{ primary: toGenerate.length }"
+            :disabled="jobActive || !!voiceProblem || !toGenerate.length"
+            :title="toGenerate.length ? '只生成还没有音频或改过的片段，已生成的保持不动' : '所有片段都是按当前设置生成的；要换一版请在片段里点「重新生成」'"
+            @click="generateAll"
+          >{{ generateLabel }}</button>
           <div class="export row">
             <button class="btn" :disabled="!!exporting || doneCount < segments.length" :title="doneCount < segments.length ? '全部片段生成后才能导出' : ''" @click="exportAs('wav')">{{ exporting === 'wav' ? '导出中…' : '导出 WAV' }}</button>
             <button class="btn" :disabled="!!exporting || doneCount < segments.length" @click="exportAs('mp3')">MP3</button>
@@ -500,8 +526,8 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <div v-if="doneCount" class="row filters">
-          <label class="check small" title="回检未通过、未回检，或有多音字、字母等风险提示的片段">
-            <input v-model="onlySuspicious" type="checkbox" /> 只看需要试听的（{{ listenCount }} 段）
+          <label class="check small" title="回检未通过、未回检，或有多音字等风险提示、还没标为听过的片段；改过待重新生成的片段也会留在列表里">
+            <input v-model="onlySuspicious" type="checkbox" /> 只看需要试听的（还剩 {{ listenCount }} 段）
           </label>
           <label class="check small" title="当前片段播完后自动播放下一段已生成的音频">
             <input v-model="autoAdvance" type="checkbox" /> 自动连播下一段
@@ -563,6 +589,7 @@ onBeforeUnmount(() => {
 .toolbar { position: sticky; top: 0; z-index: 5; background: var(--bg); padding: 14px 0 12px; margin-top: 28px !important; display: flex; flex-direction: column; gap: 10px; border-bottom: 1px solid var(--border); }
 .export { gap: 4px; }
 .filters { gap: 16px; }
+.stale { color: var(--warn); }
 .page-head { display: flex; align-items: baseline; gap: 10px; margin: 18px 0 -4px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
 .page-head h3 { margin: 0; font-family: var(--font-serif); font-size: 18px; font-weight: 600; }
 .undo b { font-weight: 600; margin: 0 2px; }

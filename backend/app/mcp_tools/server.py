@@ -110,6 +110,8 @@ def _segment_brief(session: Any, seg: Segment) -> dict[str, Any]:
         item["warnings"] = seg.warnings
     if out.qc_state:
         item["qc_state"] = out.qc_state
+    if out.audio_stale:
+        item["audio_stale"] = True  # 改过但还没重新生成
     if out.current_audio and out.current_audio.qc.get("asr"):
         asr = out.current_audio.qc["asr"]
         item["asr"] = {"heard": asr.get("text"), "status": asr.get("status"), "diffs": asr.get("diffs")}

@@ -1,3 +1,5 @@
+import re
+
 from tests.conftest import TOKEN, make_wav, wait_job
 
 
@@ -97,6 +99,19 @@ def test_full_flow(client):
     assert len(versions) == 2
     selected = client.post(f"/api/v1/segments/{seg['id']}/versions/{first_audio}/select").json()
     assert selected["current_audio_id"] == first_audio
+    assert not selected["audio_stale"]
+
+    # 手选的旧版本、已确认听过：再点「生成全部」不换版本、不清确认
+    client.patch(f"/api/v1/segments/{seg['id']}", json={"qc_ack": True})
+    wait_job(client, client.post(f"/api/v1/projects/{pid}/generate", json={}).json()["id"])
+    kept = next(s for s in client.get(f"/api/v1/projects/{pid}").json()["segments"] if s["id"] == seg["id"])
+    assert kept["current_audio_id"] == first_audio and kept["qc_ack"]
+
+    # 改了读音还没重新生成：标为过时；改回去就不过时
+    prons = kept["pronunciations"]
+    stale = client.patch(f"/api/v1/segments/{seg['id']}", json={"pronunciations": []}).json()
+    assert stale["audio_stale"]
+    assert not client.patch(f"/api/v1/segments/{seg['id']}", json={"pronunciations": prons}).json()["audio_stale"]
 
     # 修改文本后重新规范化
     patched = client.patch(
@@ -191,3 +206,13 @@ def test_add_missing_columns(tmp_path):
     with engine.connect() as conn:
         row = conn.exec_driver_sql("SELECT kind, reading FROM pronunciation_entries").one()
     assert tuple(row) == ("pinyin", "")
+
+
+def test_web_index_not_cached(client):
+    """升级后浏览器要拿到新的 index.html；带哈希的 assets 可长期缓存。"""
+    r = client.get("/")
+    if r.headers.get("content-type", "").startswith("application/json"):
+        return  # 未构建网页
+    assert r.headers["cache-control"] == "no-cache"
+    asset = next(iter(re.findall(r"(assets/[^\"]+\.js)", r.text)), None)
+    assert asset and "immutable" in client.get("/" + asset).headers["cache-control"]

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { needsListening } from '../src/api/client.ts'
+import { needsGeneration, needsListening } from '../src/api/client.ts'
 import { pinyinMarks, toneMark } from '../src/pinyin.ts'
 import { buildPageRows } from '../src/pageRows.ts'
 import { buildSegmentPieces } from '../src/segmentPieces.ts'
@@ -73,6 +73,12 @@ test('needsListening detects review, unchecked, hints, and listening warnings', 
   assert.equal(needsListening({ ...base, qc_state: 'review' }), true)
   assert.equal(needsListening({ ...base, qc_state: 'unchecked' }), true)
   assert.equal(needsListening({ ...base, warnings: ['试听：AI 锁定读音'] }), true)
+  // 标为听过、或改过待重新生成的，不再算待听
+  assert.equal(needsListening({ ...base, qc_state: 'unchecked', qc_ack: true }), false)
+  assert.equal(needsListening({ ...base, warnings: ['试听：AI 锁定读音'], audio_stale: true }), false)
+  assert.equal(needsGeneration(base), false)
+  assert.equal(needsGeneration({ ...base, audio_stale: true }), true)
+  assert.equal(needsGeneration({ ...base, current_audio_id: null }), true)
   assert.equal(
     needsListening({
       ...base,

@@ -1636,6 +1636,11 @@ export interface components {
             qc_ack?: boolean;
             /** Qc State */
             qc_state?: ("pass" | "retried" | "review" | "confirmed" | "unchecked") | null;
+            /**
+             * Audio Stale
+             * @default false
+             */
+            audio_stale?: boolean;
             /** Hints */
             hints?: components["schemas"]["RiskHint"][];
         };
