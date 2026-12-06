@@ -34,12 +34,16 @@ pronunciations：只给真正拿不准、模型可能读错的多音字，格式
 - 片段级标注（set_segments / update_segment 的 pronunciations）：只影响这一段。
 - 发音词典（dictionary_add）：对所有文稿生效，只收反复出现、模型又容易读错的词（专业术语、人名地名、行业读法），并在 note 里写明出处。
 - 读法替换（kind=reading）：整词换一种写法朗读，如 HOLD → hold、DAC0832 的特殊读法。
+- 字母缩写反复多读、漏读（自动重试几次都不通过，如「DIAC 的」C 读两遍）：加读法替换，字母用连字符连接（DIAC → D-I-A-C），
+  语速接近逐个念字母；用顿号（D、I、A、C）也能读对，但每个字母后会停顿，偏慢。只给出过问题的词加，
+  能读对的缩写不要加：连字符会让个别组合连读（PNPN 读成近似「偏偏」）。改措辞（加「这个器件」）不解决问题。
 - preview_reading 可查看规范化结果、会被标注的词和风险提示（多音字、字母串）。
 - 多音字提示只出现在「按上下文应读较少见读音」的位置，并给出建议读音和 locks（可直接作为这一段的 pronunciations）。
   提示来自轻量模型，可能不准：确定读音后再锁定。""",
     "review": """# 质检与试听
 get_project 返回每段的 qc_state：pass 通过 / retried 重试后通过 / review 待确认 / confirmed 已人工确认 / unchecked 未回检（未启用 ASR）。
 review 的片段带 asr（识别出的文字、差异），可据此判断是漏字、多字还是读错，再用 update_segment 改写原文或标注读音后重新 generate。
+字母串的差异先让用户试听确认：ASR 对逐个念的字母不准（会把 D 听成「地」），差异不一定是真错。
 ASR 查不出声调错误，hints 里的多音字提示需要人工试听确认。""",
 }
 

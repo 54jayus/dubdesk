@@ -98,3 +98,9 @@ def test_readings_protected_from_rules():
     readings = {"HOLD": "hold", "Modbus": "mod bus", "IC": "集成电路"}
     out = normalize("按HOLD键锁定，Modbus协议，IC与ICBO，用了2个", readings=readings).text
     assert out == "按hold键锁定，mod bus协议，集成电路与I C B O，用了两个"
+
+
+def test_letter_reading_with_hyphens():
+    # 字母缩写反复多读、漏读时，词典里加连字符读法：连字符不当减号读，也不影响包含它的更长缩写
+    out = normalize("充到 DIAC 的转折电压，TRIAC 导通，x-1", subject="electrical", readings={"DIAC": "D-I-A-C"}).text
+    assert out == "充到 D-I-A-C 的转折电压，T R I A C 导通，x减一"
