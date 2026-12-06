@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { api, errorMessage, needsListening, QC_LABELS, STATUS_LABELS, STYLE_LABELS, type RiskHint, type Segment, type SegmentAudio, type SegmentPatch, type Style } from '../api/client'
 import { buildSegmentPieces, type QCDiff } from '../segmentPieces'
 import { pinyinMarks, toast } from '../ui'
@@ -21,6 +21,8 @@ const versions = ref<SegmentAudio[]>([])
 const addingPron = ref(false)
 const pronWord = ref('')
 const pronPinyin = ref('')
+/** 重新生成前的音频：版本列表里标为「上一版」，可以一键用回 */
+const prevAudioId = ref<number | null>(null)
 
 watch(
   () => props.segment,
@@ -66,9 +68,9 @@ function hintTitle(h: RiskHint) {
 
 function lock(word: string, pinyin: string) {
   const rest = props.segment.pronunciations.filter((p) => p.word !== word)
-  patch({ pronunciations: [...rest, { word, pinyin }] }).then((ok) => {
-    if (ok) toast(props.pinyinSupported ? `已锁定「${word}」读 ${pinyinMarks(pinyin)}，点「重新生成」后生效` : `已标记「${word}」读 ${pinyinMarks(pinyin)}（当前引擎不支持读音控制）`)
-  })
+  void patch({ pronunciations: [...rest, { word, pinyin }] }, props.pinyinSupported
+    ? `已锁定「${word}」读 ${pinyinMarks(pinyin)}，重新生成后生效`
+    : `已标记「${word}」读 ${pinyinMarks(pinyin)}（当前引擎不支持读音控制）`)
 }
 
 // 试听：听过没问题就标记，片段从「需要试听」里去掉；重新生成或换版本后自动清掉
@@ -82,10 +84,21 @@ async function markListened(ack: boolean) {
 
 const allWarnings = computed(() => [...props.segment.warnings, ...(props.segment.current_audio?.warnings ?? [])])
 
-async function patch(body: SegmentPatch): Promise<boolean> {
+/** 保存修改。改动让音频变旧时（文字、读音、语气、语速），提示条上直接带「重新生成」 */
+async function patch(body: SegmentPatch, message?: string): Promise<boolean> {
   saving.value = true
+  const wasStale = props.segment.audio_stale
   try {
-    emit('updated', await api.segments.update(props.segment.id, body))
+    const seg = await api.segments.update(props.segment.id, body)
+    emit('updated', seg)
+    const becameStale = seg.audio_stale && !wasStale
+    if (becameStale) {
+      toast(message ?? `第 ${seg.idx + 1} 段已修改，重新生成后生效`, 'ok', {
+        action: { label: '重新生成', run: () => emit('regenerate', seg) },
+      })
+    } else if (message) {
+      toast(message)
+    }
     return true
   } catch (e) {
     emit('error', errorMessage(e))
@@ -153,12 +166,33 @@ async function selectVersion(v: SegmentAudio) {
   }
 }
 
+/** 用回重新生成前的那一版；新版本还在列表里，可以再换回来 */
+async function usePrevious() {
+  const v = versions.value.find((x) => x.id === prevAudioId.value)
+  if (!v) return
+  const newer = props.segment.current_audio_id
+  await selectVersion(v)
+  prevAudioId.value = newer
+  toast(`第 ${props.segment.idx + 1} 段已用回上一版`)
+}
+
 function playAudio() {
   cardEl.value?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
   mainPlayer.value?.play()
 }
 
-defineExpose({ playAudio })
+/** 重新生成完成：展开版本列表（新版本排第一、标出上一版），并播放新音频 */
+async function showNewVersion(prev: number | null) {
+  prevAudioId.value = prev
+  if (prev != null) {
+    showVersions.value = true
+    await loadVersions()
+  }
+  await nextTick()
+  playAudio()
+}
+
+defineExpose({ playAudio, showNewVersion })
 
 const VERSION_QC: Record<string, string> = { pass: '回检通过', minor: '回检有细小差异', fail: '回检未通过', unchecked: '未回检' }
 
@@ -259,12 +293,16 @@ const fmtTime = (s: string) => new Date(s).toLocaleTimeString('zh-CN', { hour12:
     </div>
 
     <div v-if="showVersions" class="versions">
-      <div v-for="v in versions" :key="v.id" class="row small version" :class="{ current: v.id === segment.current_audio_id }">
+      <div v-for="(v, i) in versions" :key="v.id" class="row small version" :class="{ current: v.id === segment.current_audio_id }">
         <span>#{{ v.id }}</span>
         <span class="muted">{{ fmtTime(v.created_at) }} · {{ v.engine_id }} · {{ v.duration.toFixed(1) }}秒 · 种子 {{ v.seed }}<template v-if="v.synth_seconds && v.duration > 0"> · 合成用时 {{ v.synth_seconds.toFixed(1) }} 秒（实时率 {{ (v.synth_seconds / v.duration).toFixed(2) }}）</template></span>
         <span v-if="versionQC(v)" class="muted" :title="versionQC(v)!.heard">{{ versionQC(v)!.label }}</span>
         <AudioPlayer compact :src="api.audioUrl(v.id)" :duration="v.duration" />
-        <span v-if="v.id === segment.current_audio_id" class="badge done">当前</span>
+        <span v-if="v.id === segment.current_audio_id" class="badge done">当前{{ i === 0 && prevAudioId != null ? ' · 最新' : '' }}</span>
+        <template v-else-if="v.id === prevAudioId">
+          <span class="badge plain">上一版</span>
+          <button class="btn small" @click="usePrevious">用回上一版</button>
+        </template>
         <button v-else class="btn small" @click="selectVersion(v)">使用此版本</button>
       </div>
     </div>

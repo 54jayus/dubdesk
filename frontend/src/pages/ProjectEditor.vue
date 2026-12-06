@@ -4,6 +4,7 @@ import { onBeforeRouteLeave } from 'vue-router'
 import SegmentCard from '../components/SegmentCard.vue'
 import { api, errorMessage, needsGeneration, needsListening, STATUS_LABELS, type Engine, type ExportFormat, type Job, type Mode, type Project, type Subject, type Segment, type Voice } from '../api/client'
 import { usePolling } from '../composables'
+import { busySegmentIds, isJobActive, summarizeJobs } from '../jobs'
 import { buildPageRows, sectionOfSegment, type PageSection } from '../pageRows'
 import { confirmDialog, toast } from '../ui'
 
@@ -13,7 +14,7 @@ const project = ref<Project | null>(null)
 const voices = ref<Voice[]>([])
 const engines = ref<Engine[]>([])
 const llmReady = ref(false)
-const job = ref<Job | null>(null)
+const jobs = ref<Job[]>([]) // 正在跟踪的任务（进行中的，加上最近结束的）
 const error = ref('')
 const notices = ref<string[]>([])
 const originalText = ref('')
@@ -33,7 +34,11 @@ function setCardRef(id: number, el: unknown) {
   else cardRefs.delete(id)
 }
 
-const jobActive = computed(() => !!job.value && ['queued', 'running'].includes(job.value.status))
+const job = computed(() => summarizeJobs(jobs.value))
+const jobActive = computed(() => jobs.value.some(isJobActive))
+const busyIds = computed(() => busySegmentIds(jobs.value))
+/** 从片段卡片上点的重新生成：任务 id → 片段 id、原来的音频。完成后展开版本并自动播放新音频 */
+const followUps = new Map<number, { segId: number; prevAudioId: number | null }>()
 const originalDirty = computed(() => project.value != null && originalText.value !== project.value.original_text)
 const engine = computed(() => {
   const id = project.value?.engine_id
@@ -107,7 +112,7 @@ const etaText = computed(() => {
 })
 const doneCount = computed(() => segments.value.filter((s) => s.current_audio_id).length)
 const staleCount = computed(() => segments.value.filter((s) => s.audio_stale).length)
-const toGenerate = computed(() => segments.value.filter(needsGeneration))
+const toGenerate = computed(() => segments.value.filter((s) => needsGeneration(s) && !busyIds.value.has(s.id)))
 const generateLabel = computed(() => {
   if (!doneCount.value) return '生成全部'
   const n = toGenerate.value.length
@@ -202,36 +207,67 @@ async function watchExternal() {
 const externalPoll = usePolling(watchExternal, 4000, { pauseWhenHidden: true })
 
 async function pollJob() {
-  if (!job.value) {
+  const active = jobs.value.filter(isJobActive)
+  if (!active.length) {
     jobPoll.stop()
     return
   }
   try {
-    const prev = job.value
-    job.value = await api.jobs.get(prev.id)
-    if (job.value.done + job.value.failed !== prev.done + prev.failed || !jobActive.value) {
-      setProject(await api.projects.get(props.id))
-    }
-    if (!jobActive.value) {
-      jobPoll.stop()
-      if (job.value.status === 'completed') toast(job.value.failed ? `生成结束，${job.value.failed} 段失败` : '全部生成完成', job.value.failed ? 'error' : 'ok')
-    }
+    const fresh = await Promise.all(active.map((j) => api.jobs.get(j.id)))
+    const byId = new Map(fresh.map((j) => [j.id, j]))
+    const changed = fresh.some((j) => {
+      const prev = active.find((a) => a.id === j.id)!
+      return j.done + j.failed !== prev.done + prev.failed || !isJobActive(j)
+    })
+    jobs.value = jobs.value.map((j) => byId.get(j.id) ?? j)
+    if (changed) setProject(await api.projects.get(props.id))
+    const finished = fresh.filter((j) => !isJobActive(j))
+    for (const j of finished) void onJobFinished(j)
+    if (!jobActive.value) jobPoll.stop()
   } catch (e) {
     jobPoll.stop()
     fail(e)
   }
 }
 
+async function onJobFinished(j: Job) {
+  const follow = followUps.get(j.id)
+  followUps.delete(j.id)
+  if (j.status !== 'completed') return
+  if (follow) {
+    const seg = segments.value.find((s) => s.id === follow.segId)
+    if (!seg) return
+    if (j.failed) {
+      toast(`第 ${seg.idx + 1} 段生成失败：${j.error}`, 'error')
+      return
+    }
+    if (!seg.current_audio_id || seg.current_audio_id === follow.prevAudioId) return
+    // 展开版本列表、标出上一版，并播放新音频
+    const page = pageOf.value.get(seg.id)?.index
+    if (page != null && collapsedPages.value.has(page)) {
+      togglePage(page)
+      await nextTick()
+    }
+    cardRefs.get(seg.id)?.showNewVersion(follow.prevAudioId)
+    return
+  }
+  if (!jobActive.value) {
+    toast(j.failed ? `生成结束，${j.failed} 段失败` : '全部生成完成', j.failed ? 'error' : 'ok')
+  }
+}
+
 const jobPoll = usePolling(pollJob, 1000, { pauseWhenHidden: false })
 
 function track(j: Job) {
-  job.value = j
+  // 之前的任务都结束了：清掉旧的进度和失败信息，从这次开始重新计
+  if (!jobActive.value) jobs.value = []
+  jobs.value = [...jobs.value, j]
   jobPoll.start()
 }
 
 async function load() {
   try {
-    const [p, v, e, jobs, h] = await Promise.all([api.projects.get(props.id), api.voices.list(), api.engines(), api.projects.jobs(props.id), api.health()])
+    const [p, v, e, list, h] = await Promise.all([api.projects.get(props.id), api.voices.list(), api.engines(), api.projects.jobs(props.id), api.health()])
     setProject(p)
     voices.value = v
     engines.value = e
@@ -239,8 +275,7 @@ async function load() {
     useLlm.value = h.llm_configured
     originalText.value = p.original_text
     showSource.value = !p.segments.length
-    const active = jobs.find((j) => ['queued', 'running'].includes(j.status))
-    if (active) track(active)
+    for (const j of list.filter(isJobActive).reverse()) track(j)
   } catch (err) {
     fail(err)
   }
@@ -300,7 +335,9 @@ async function runPreprocess() {
 async function generateAll() {
   error.value = ''
   try {
-    track(await api.projects.generate(props.id, doneCount.value ? toGenerate.value.map((s) => s.id) : null))
+    // 还没有任何音频、也没有任务在跑时才按整篇提交；否则只提交需要生成且不在生成中的片段
+    const whole = !doneCount.value && !jobActive.value
+    track(await api.projects.generate(props.id, whole ? null : toGenerate.value.map((s) => s.id)))
   } catch (e) {
     fail(e)
   }
@@ -309,16 +346,21 @@ async function generateAll() {
 async function regenerate(seg: Segment) {
   error.value = ''
   try {
-    track(seg.current_audio_id ? await api.segments.regenerate(seg.id) : await api.projects.generate(props.id, [seg.id]))
+    const j = seg.current_audio_id ? await api.segments.regenerate(seg.id) : await api.projects.generate(props.id, [seg.id])
+    followUps.set(j.id, { segId: seg.id, prevAudioId: seg.current_audio_id ?? null })
+    track(j)
   } catch (e) {
     fail(e)
   }
 }
 
 async function cancel() {
-  if (!job.value) return
   try {
-    job.value = await api.jobs.cancel(job.value.id)
+    const done = await Promise.all(jobs.value.filter(isJobActive).map((j) => api.jobs.cancel(j.id)))
+    const byId = new Map(done.map((j) => [j.id, j]))
+    jobs.value = jobs.value.map((j) => byId.get(j.id) ?? j)
+    for (const j of done) followUps.delete(j.id)
+    setProject(await api.projects.get(props.id))
   } catch (e) {
     fail(e)
   }
@@ -543,7 +585,7 @@ onBeforeUnmount(() => {
           <button
             class="btn"
             :class="{ primary: toGenerate.length }"
-            :disabled="jobActive || !!voiceProblem || !toGenerate.length"
+            :disabled="!!voiceProblem || !toGenerate.length"
             :title="toGenerate.length ? '只生成还没有音频或改过的片段，已生成的保持不动' : '所有片段都是按当前设置生成的；要换一版请在片段里点「重新生成」'"
             @click="generateAll"
           >{{ generateLabel }}</button>
@@ -612,7 +654,7 @@ onBeforeUnmount(() => {
           v-else
           :ref="(el) => setCardRef(row.segment.id, el)"
           :segment="row.segment"
-          :locked="jobActive"
+          :locked="busyIds.has(row.segment.id)"
           :pinyin-supported="!!engine?.capabilities.pinyin_input"
           @updated="onUpdated"
           @regenerate="regenerate"

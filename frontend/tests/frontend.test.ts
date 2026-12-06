@@ -3,6 +3,7 @@ import test from 'node:test'
 import { needsGeneration, needsListening } from '../src/api/client.ts'
 import { pinyinMarks, toneMark } from '../src/pinyin.ts'
 import { buildPageRows } from '../src/pageRows.ts'
+import { busySegmentIds, summarizeJobs } from '../src/jobs.ts'
 import { buildSegmentPieces } from '../src/segmentPieces.ts'
 
 test('toneMark and pinyinMarks handle standard, v/u:, ou, iu/ui, neutral tone', () => {
@@ -109,4 +110,21 @@ test('buildPageRows inserts page headers, counts listening segments, skips hidde
 
   // 没有页码标记：不插分隔条
   assert.deepEqual(buildPageRows(segs, [], segs, need).map((r) => r.kind), Array(5).fill('segment'))
+})
+
+test('busySegmentIds and summarizeJobs track several jobs at once', () => {
+  const job = (id: number, status: string, items: [number, string][], extra = {}) =>
+    ({ id, project_id: 1, status, force: false, total: items.length, done: 0, failed: 0, error: '', created_at: '', finished_at: null,
+      eta_seconds: null, items: items.map(([segment_id, s], k) => ({ id: id * 10 + k, segment_id, status: s, error: '', audio_id: null, elapsed: null })), ...extra }) as never
+  const batch = job(1, 'running', [[1, 'done'], [2, 'running'], [3, 'queued']], { done: 1, eta_seconds: 20 })
+  const single = job(2, 'queued', [[5, 'queued']], { eta_seconds: 6 })
+  const old = job(3, 'completed', [[7, 'done']], { done: 1 })
+  assert.deepEqual([...busySegmentIds([batch, single, old])].sort(), [2, 3, 5])
+  const sum = summarizeJobs([batch, single])!
+  assert.equal(sum.status, 'running')
+  assert.equal(sum.total, 4)
+  assert.equal(sum.done, 1)
+  assert.equal(sum.eta_seconds, 26)
+  assert.equal(summarizeJobs([old])!.status, 'completed')
+  assert.equal(summarizeJobs([]), null)
 })

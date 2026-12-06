@@ -280,16 +280,30 @@ def select_version(segment_id: int, audio_id: int, session: Session = Depends(ge
 
 
 # ---- 生成任务 -------------------------------------------------------------
-def _ensure_idle(session: Session, project: Project) -> None:
-    active = session.scalars(
+def _active_jobs(session: Session, project: Project) -> list[Job]:
+    return list(session.scalars(
         select(Job).where(Job.project_id == project.id, Job.status.in_(("queued", "running")))
-    ).first()
-    if active is not None:
-        raise HTTPException(409, f"该文稿已有进行中的任务（#{active.id}），请等待完成或取消")
+    ).all())
+
+
+def _ensure_idle(session: Session, project: Project) -> None:
+    active = _active_jobs(session, project)
+    if active:
+        raise HTTPException(409, f"该文稿已有进行中的任务（#{active[0].id}），请等待完成或取消")
+
+
+def _ensure_free(session: Session, project: Project, segment_ids: list[int] | None) -> None:
+    """只拒绝和进行中任务重叠的片段：改完一段重新生成时，不必等别的段生成完。
+    segment_ids 为 None 表示整篇，和任何进行中任务都重叠。"""
+    wanted = None if segment_ids is None else set(segment_ids)
+    for job in _active_jobs(session, project):
+        busy = {i.segment_id for i in job.items if i.status in ("queued", "running")}
+        if wanted is None or wanted & busy:
+            raise HTTPException(409, f"有片段正在生成（任务 #{job.id}），请等它完成或取消")
 
 
 def _submit(session: Session, project: Project, segment_ids: list[int] | None, force: bool) -> Job:
-    _ensure_idle(session, project)
+    _ensure_free(session, project, segment_ids)
     try:
         job = create_job(session, project, segment_ids, force)
     except GenerationError as e:

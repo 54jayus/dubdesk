@@ -156,6 +156,30 @@ def test_cancel_queued_job(client):
     assert all(s["status"] == "pending" for s in segs)
 
 
+def test_queue_other_segments_while_busy(client):
+    from app.workers.generation import get_worker
+
+    get_worker().stop()  # 任务停在排队状态
+    project = client.post(
+        "/api/v1/projects",
+        json={"title": "t", "segments": [{"text": "一。"}, {"text": "二。"}, {"text": "三。"}]},
+    ).json()
+    a, b, c = (s["id"] for s in project["segments"])
+    first = client.post(f"/api/v1/segments/{a}/regenerate")
+    assert first.status_code == 202
+    # 别的片段可以排队；同一片段、整篇都不行
+    assert client.post(f"/api/v1/segments/{b}/regenerate").status_code == 202
+    gen = f"/api/v1/projects/{project['id']}/generate"
+    assert client.post(f"/api/v1/segments/{a}/regenerate").status_code == 409
+    assert client.post(gen, json={"segment_ids": [a, c]}).status_code == 409
+    assert client.post(gen, json={}).status_code == 409
+    assert client.post(gen, json={"segment_ids": [c]}).status_code == 202
+    # 取消后这一段又可以生成；删除文稿仍要等全部任务结束
+    client.post(f"/api/v1/jobs/{first.json()['id']}/cancel")
+    assert client.post(f"/api/v1/segments/{a}/regenerate").status_code == 202
+    assert client.delete(f"/api/v1/projects/{project['id']}").status_code == 409
+
+
 def test_reading_entries_and_subject(client):
     # 读法替换词条：不需要拼音，按整词替换
     r = client.post("/api/v1/dictionary", json={"word": "PLC", "kind": "reading", "reading": "P L C"})
