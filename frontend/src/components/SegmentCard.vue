@@ -258,7 +258,7 @@ select { padding: 2px 6px; }
 .prons { gap: 6px; }
 .versions { border-top: 1px dashed var(--border); padding-top: 8px; display: flex; flex-direction: column; gap: 6px; }
 .version.current { font-weight: 500; }
-.hint-polyphone, .hint-dictionary { --marker: var(--hl-warn); cursor: help; }
+.hint-polyphone { --marker: var(--hl-warn); cursor: help; }
 .hint-letters { --marker: var(--hl-info); cursor: help; }
 .diff { --marker: var(--hl-danger); color: var(--danger); cursor: help; }
 .hints { list-style: none; margin: 0; padding: 10px 12px; background: var(--warn-soft); border-radius: var(--radius-s); display: flex; flex-direction: column; gap: 6px; }

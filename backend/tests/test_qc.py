@@ -27,8 +27,8 @@ def test_risk_hints():
     assert "调" in polyphones() and "的" not in polyphones()
     hints = risk_hints("可控硅交流调压，方程有重根，I C B O 与U B E", [{"word": "重根", "pinyin": "chong2 gen1"}])
     kinds = [(h["kind"], h["text"]) for h in hints]
-    assert ("dictionary", "重根") in kinds
-    assert ("polyphone", "重") not in kinds  # 已由词典标注
+    assert not any(k == "dictionary" for k, _ in kinds)  # 已锁定的读音不再提示「请确认」
+    assert ("polyphone", "重") not in kinds  # 已锁定，也不当多音字提示
     assert ("letters", "I C B O") in kinds
     assert not risk_hints("我们一起学习电路")  # 「一」「不」和词里的多音字不提示
     assert not risk_hints("长度为零")  # 「长度」是词，读音由词决定
@@ -93,6 +93,32 @@ def test_generation_retries_failed_qc(client, monkeypatch):
     assert project["qc_summary"]["retried"] == 1
     [hint] = seg["hints"]  # 「调压」应读较少见的 tiáo
     assert hint["text"] == "调" and hint["pinyin"] == "tiao2" and hint["locks"][0] == {"word": "调压", "pinyin": "tiao2 ya1"}
+
+
+def test_generation_retries_until_pass_or_limit(client, monkeypatch):
+    from app.core.config import get_settings
+    from app.services.qc import asr
+
+    # 第 3 次才读对：重试到通过为止，不再多试
+    fake = _FakeASR(["电阻 R R 给电容充电", "电阻 R R 给电容充电", "电阻 R 给电容充电", "电阻 R 给电容充电"])
+    monkeypatch.setattr(asr, "get_asr", lambda: fake)
+    project = _project(client, "电阻 R 给电容充电")
+    job = client.post(f"/api/v1/projects/{project['id']}/generate", json={}).json()
+    assert wait_job(client, job["id"])["status"] == "completed"
+    seg = client.get(f"/api/v1/projects/{project['id']}").json()["segments"][0]
+    assert fake.calls == 3 and seg["qc_state"] == "retried"
+    assert seg["current_audio"]["qc"]["attempts"] == 3
+
+    # 每次都不通过：用完次数后交给人工
+    monkeypatch.setattr(get_settings(), "qc_max_retries", 2)
+    fake = _FakeASR(["双向触发二极管 D I A C C"] * 5)
+    monkeypatch.setattr(asr, "get_asr", lambda: fake)
+    project = _project(client, "双向触发二极管 D I A C")
+    job = client.post(f"/api/v1/projects/{project['id']}/generate", json={}).json()
+    assert wait_job(client, job["id"])["status"] == "completed"
+    seg = client.get(f"/api/v1/projects/{project['id']}").json()["segments"][0]
+    assert fake.calls == 3 and seg["qc_state"] == "review"
+    assert len(client.get(f"/api/v1/segments/{seg['id']}/versions").json()) == 3
 
 
 def test_generation_needs_review_and_ack(client, monkeypatch):

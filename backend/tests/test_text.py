@@ -122,3 +122,35 @@ def test_strip_markers_and_clean(tmp_path):
     result = preprocess("【第 1 页】\n同学们好。", "conservative", False, settings, PronunciationDict({}))
     assert [s.text for s in result.segments] == ["同学们好。"]
     assert "结构标记" in result.warnings[0]
+
+
+SLIDE_SCRIPT = "\n".join([
+    "【第 1 页】", "封面", "同学们好。", "", "【第 4 页】", "一、认识可控硅", "先看实物。", "【第 14 页】", "结束页", "同学们再见。",
+])
+
+
+def test_headings_in_slide_scripts(tmp_path):
+    from app.services.text.pipeline import find_headings, strip_page_names
+
+    assert find_headings(SLIDE_SCRIPT) == [("封面", "page"), ("一、认识可控硅", "title"), ("结束页", "page")]
+    # 不紧跟页码标记、没有编号的短行，或带句读的行，不当标题
+    assert find_headings("\n".join(["同学们好", "【第 2 页】", "台灯旋钮一转，亮度连续变化"])) == []
+    assert find_headings("1. 阳极加正向电压") == []
+    _text, removed = strip_page_names(SLIDE_SCRIPT)
+    assert removed == ["封面", "结束页"]
+
+    settings = Settings(storage_dir=tmp_path, _env_file=None)
+    result = preprocess(SLIDE_SCRIPT, "conservative", False, settings, PronunciationDict({}))
+    spoken = "".join(s.source_text for s in result.segments)
+    assert "封面" not in spoken and "结束页" not in spoken and "认识可控硅" in spoken
+    assert any("页面名称" in w for w in result.warnings)
+
+
+def test_fidelity_allows_omitting_headings():
+    original = "\n".join(["封面", "同学们好。", "一、认识可控硅", "先看实物，A 正 K 负。"])
+    optional = ["封面", "一、认识可控硅"]
+    assert fidelity.check(original, ["同学们好。", "认识可控硅。先看实物，A 正 K 负。"], "conservative", optional) == []
+    assert fidelity.check(original, ["同学们好。先看实物，A 正 K 负。"], "conservative", optional) == []
+    # 不在可省略范围内的改动照样拒绝
+    assert fidelity.check(original, ["同学们好。先看实物。"], "conservative", optional)
+    assert fidelity.check(original, ["同学们好。先看实物，A 正 K 负。"], "conservative") != []

@@ -129,6 +129,7 @@ class GeneralSettings(BaseModel):
     asr_installed: bool
     asr_reason: str
     qc_auto_retry: bool
+    qc_max_retries: int
     engine_idle_unload_minutes: int
     backup_interval_hours: int
     backup_keep: int
@@ -148,6 +149,7 @@ class GeneralPatch(BaseModel):
     llm_mask_sensitive: bool | None = None
     asr_enabled: bool | None = None
     qc_auto_retry: bool | None = None
+    qc_max_retries: int | None = Field(None, ge=1, le=5)
     engine_idle_unload_minutes: int | None = Field(None, ge=0, le=1440)
     backup_interval_hours: int | None = Field(None, ge=0, le=720)
     backup_keep: int | None = Field(None, ge=1, le=100)
@@ -194,6 +196,7 @@ def _general_out() -> GeneralSettings:
         llm_timeout=s.llm_timeout, llm_chunk_chars=s.llm_chunk_chars, llm_mask_sensitive=s.llm_mask_sensitive,
         llm_configured=llm.LLMClient(s).configured, providers=[LlmProvider(**p) for p in llm.PROVIDERS],
         asr_enabled=s.asr_enabled, asr_installed=asr_ok, asr_reason=asr_reason, qc_auto_retry=s.qc_auto_retry,
+        qc_max_retries=s.qc_max_retries,
         engine_idle_unload_minutes=s.engine_idle_unload_minutes, backup_interval_hours=s.backup_interval_hours,
         backup_keep=s.backup_keep, backup_include_audio=s.backup_include_audio,
         access_token_set=bool(s.app_access_token),

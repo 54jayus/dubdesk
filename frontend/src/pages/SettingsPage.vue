@@ -400,10 +400,17 @@ onBeforeUnmount(() => clearInterval(timer))
         <hr />
         <div class="setting">
           <div>
-            <h3>回检不通过时自动重试一次</h3>
-            <p class="muted small">换一个随机种子重新生成，取两次中更好的一版。</p>
+            <h3>回检不通过时自动重试</h3>
+            <p class="muted small">换随机种子重新生成，通过即停，保留最好的一版。字母读两遍这类偶发错误通常一两次就好。</p>
           </div>
-          <label class="switch"><input type="checkbox" :checked="general.qc_auto_retry" @change="save({ qc_auto_retry: ($event.target as HTMLInputElement).checked })" /><span /></label>
+          <div class="row">
+            <template v-if="general.qc_auto_retry">
+              <span class="muted small">最多</span>
+              <input type="number" min="1" max="5" :value="general.qc_max_retries" style="width: 64px" aria-label="最多重试次数" @change="saveNumber('qc_max_retries', $event)" />
+              <span class="muted small">次</span>
+            </template>
+            <label class="switch"><input type="checkbox" :checked="general.qc_auto_retry" aria-label="自动重试" @change="save({ qc_auto_retry: ($event.target as HTMLInputElement).checked })" /><span /></label>
+          </div>
         </div>
         <hr />
         <div class="setting">

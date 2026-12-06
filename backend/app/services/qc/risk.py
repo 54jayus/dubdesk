@@ -53,12 +53,9 @@ def risk_hints(text: str, pronunciations: list[dict[str, str]] | None = None) ->
     covered: list[tuple[int, int]] = []
     for p in pronunciations or []:
         word = p.get("word", "")
+        # 片段上已锁定的读音会按锁定的读，不再逐处提示「请确认」，只把这些位置排除在多音字提示之外
         for m in re.finditer(re.escape(word), text) if word else []:
             covered.append((m.start(), m.end()))
-            hints.append({
-                "kind": "dictionary", "start": m.start(), "end": m.end(), "text": word,
-                "note": f"按词典读 {p.get('pinyin', '')}，请确认",
-            })
 
     table = polyphones()
     if any(ch in table for ch in text):

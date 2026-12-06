@@ -41,7 +41,7 @@ from app.services import app_settings
 from app.services.dictionary import check_entry, load_dictionary
 from app.services.qc.risk import risk_hints
 from app.services.text import fidelity
-from app.services.text.pipeline import clean, finalize, preprocess, strip_markers
+from app.services.text.pipeline import clean, finalize, find_headings, preprocess, strip_markers
 from app.services.text.pronunciation import normalize_pinyin, validate_pinyin
 from app.services.text.segmenter import STYLE_EMOTION
 
@@ -245,11 +245,13 @@ def _register_tools(srv: MCPServer) -> None:
             mode_ = mode or p.mode
             source, _markers = strip_markers(p.original_text)
             source = clean(source)
+            headings = [h for h, _kind in find_headings(p.original_text)]  # 单独成行的页面名称、章节标题可以省略
             texts = [seg.text for seg in segments]
             if source:
-                problems = fidelity.check(source, texts, mode_)
+                problems = fidelity.check(source, texts, mode_, optional=headings)
                 if problems:
-                    detail = fidelity.describe_differences(source, "".join(texts)) if mode_ == "conservative" else []
+                    detail = (fidelity.describe_differences(source, "".join(texts), optional=headings)
+                              if mode_ == "conservative" else [])
                     raise ToolError("未通过内容校验，未写入：" + "；".join(problems)
                                     + ("\n差异位置：\n" + "\n".join(detail) if detail else ""))
             generated = sum(1 for seg in p.segments if seg.current_audio_id)

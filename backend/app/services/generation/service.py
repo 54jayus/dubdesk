@@ -133,12 +133,18 @@ def synthesize_segment(session: Session, settings: Settings, segment: Segment, f
         seed=seed,
     )
     audio = _synthesize_once(session, settings, segment, engine, req, key, apply_speed, ref)
-    if settings.qc_auto_retry and audio.qc.get("status") == "fail":
-        # 未通过质检：换一个随机种子再合成一次，保留更好的版本（两个版本都留在历史里）
-        req.seed = seed + 1
-        retry = _synthesize_once(session, settings, segment, engine, req, key, apply_speed, ref)
-        audio = min((audio, retry), key=lambda a: score(a.qc))
-        audio.qc = {**audio.qc, "retried": True}
+    retries = settings.qc_max_retries if settings.qc_auto_retry else 0
+    if retries and audio.qc.get("status") == "fail":
+        # 未通过质检：换随机种子重新合成，直到通过或用完次数，保留最好的版本（所有版本都留在历史里）。
+        # 字母读两遍这类偶发错误，换一两次种子通常就好；每次都不过多半是系统性问题，交给人工改写。
+        tries = [audio]
+        for n in range(1, retries + 1):
+            req.seed = seed + n
+            tries.append(_synthesize_once(session, settings, segment, engine, req, key, apply_speed, ref))
+            if tries[-1].qc.get("status") != "fail":
+                break
+        audio = min(tries, key=lambda a: score(a.qc))
+        audio.qc = {**audio.qc, "retried": True, "attempts": len(tries)}
     segment.current_audio_id = audio.id
     segment.qc_ack = False
     segment.status = "done"

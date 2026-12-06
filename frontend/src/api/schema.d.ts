@@ -998,6 +998,8 @@ export interface components {
             asr_enabled?: boolean | null;
             /** Qc Auto Retry */
             qc_auto_retry?: boolean | null;
+            /** Qc Max Retries */
+            qc_max_retries?: number | null;
             /** Engine Idle Unload Minutes */
             engine_idle_unload_minutes?: number | null;
             /** Backup Interval Hours */
@@ -1045,6 +1047,8 @@ export interface components {
             asr_reason: string;
             /** Qc Auto Retry */
             qc_auto_retry: boolean;
+            /** Qc Max Retries */
+            qc_max_retries: number;
             /** Engine Idle Unload Minutes */
             engine_idle_unload_minutes: number;
             /** Backup Interval Hours */
@@ -1473,7 +1477,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "polyphone" | "dictionary" | "letters";
+            kind: "polyphone" | "letters";
             /** Start */
             start: number;
             /** End */

@@ -247,7 +247,7 @@ QCState = Literal["pass", "retried", "review", "confirmed", "unchecked"]
 
 
 class RiskHint(BaseModel):
-    kind: Literal["polyphone", "dictionary", "letters"]
+    kind: Literal["polyphone", "letters"]
     start: int
     end: int
     text: str

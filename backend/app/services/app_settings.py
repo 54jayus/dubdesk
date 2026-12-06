@@ -59,6 +59,7 @@ EDITABLE: dict[str, type] = {
     "llm_mask_sensitive": bool,
     "asr_enabled": bool,
     "qc_auto_retry": bool,
+    "qc_max_retries": int,
     "engine_idle_unload_minutes": int,
     "backup_interval_hours": int,
     "backup_keep": int,

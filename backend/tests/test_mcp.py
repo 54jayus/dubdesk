@@ -97,6 +97,17 @@ def test_preprocess_flow(client):
     assert len(restored["segments"]) == created["segment_count"]
 
 
+def test_set_segments_may_omit_slide_headings(client):
+    text = "\n".join(["【第 1 页】", "封面", "同学们好。", "【第 2 页】", "一、认识可控硅", "先看实物。"])
+    err, created = _call(client, "create_project", title="讲稿", text=text)
+    assert not err
+    err, out = _call(client, "set_segments", project_id=created["id"], segments=[
+        {"text": "同学们好。"}, {"text": "先看实物。"}])
+    assert not err and out["segment_count"] == 2
+    err, msg = _call(client, "set_segments", project_id=created["id"], segments=[{"text": "同学们好。"}])
+    assert err and "【缺少：先看实物】" in msg
+
+
 def test_discard_audio_needs_consent(client):
     voice = _voice(client)
     _err, created = _call(client, "create_project", title="生成", text="第一句。第二句。", voice_id=voice["id"])

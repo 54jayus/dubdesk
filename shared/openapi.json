@@ -2865,6 +2865,19 @@
             ],
             "title": "Qc Auto Retry"
           },
+          "qc_max_retries": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 5.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Qc Max Retries"
+          },
           "engine_idle_unload_minutes": {
             "anyOf": [
               {
@@ -2996,6 +3009,10 @@
             "type": "boolean",
             "title": "Qc Auto Retry"
           },
+          "qc_max_retries": {
+            "type": "integer",
+            "title": "Qc Max Retries"
+          },
           "engine_idle_unload_minutes": {
             "type": "integer",
             "title": "Engine Idle Unload Minutes"
@@ -3036,6 +3053,7 @@
           "asr_installed",
           "asr_reason",
           "qc_auto_retry",
+          "qc_max_retries",
           "engine_idle_unload_minutes",
           "backup_interval_hours",
           "backup_keep",
@@ -4050,7 +4068,6 @@
             "type": "string",
             "enum": [
               "polyphone",
-              "dictionary",
               "letters"
             ],
             "title": "Kind"
