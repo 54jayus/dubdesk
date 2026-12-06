@@ -153,3 +153,22 @@ def test_tool_errors_are_readable(client):
     assert err and "音节数" in msg
     err, out = _call(client, "dictionary_add", word="曲率", pinyin="qu1 lv4", note="《高等数学》")
     assert not err and out["pinyin"] == "qu1 lü4"
+
+
+def test_set_segments_flags_unhinted_locks(client):
+    text = "三个量确定了输出特性曲线上的一个点。今天我们学习交流调压电路。"
+    err, created = _call(client, "create_project", title="锁定", text=text, subject="electrical")
+    assert not err
+    err, out = _call(client, "set_segments", project_id=created["id"], segments=[
+        {"text": "三个量确定了输出特性曲线上的一个点。", "pronunciations": [{"word": "曲线", "pinyin": "qu3 xian4"}]},
+        {"text": "今天我们学习交流调压电路。", "pronunciations": [{"word": "调压", "pinyin": "tiao2 ya1"}]}])
+    assert not err
+    # 「调压」有系统提示，锁定正常；「曲线」没有提示，照常采用但列出来、标为需要试听
+    assert [(x["index"], x["word"]) for x in out["unhinted_locks"]] == [(0, "曲线")]
+    assert "unhinted_locks" in out["next"]
+    # 写回结果直接带上每段的朗读文本和读音，不必再查
+    assert [s["text"] for s in out["segments"]] == ["三个量确定了输出特性曲线上的一个点。", "今天我们学习交流调压电路。"]
+    assert out["segments"][1]["pronunciations"] == [{"word": "调压", "pinyin": "tiao2 ya1"}]
+    seg = client.get(f"/api/v1/projects/{created['id']}").json()["segments"][0]
+    assert any(w.startswith("试听：") and "曲线" in w for w in seg["warnings"])
+    assert not any(w.startswith("试听：") for w in out["warnings"])

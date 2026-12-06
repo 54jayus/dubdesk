@@ -33,6 +33,7 @@ def test_risk_hints():
     assert not risk_hints("我们一起学习电路")  # 「一」「不」和词里的多音字不提示
     assert not risk_hints("长度为零")  # 「长度」是词，读音由词决定
     assert not risk_hints("同学们好，有几个实数根呢？")  # 按上下文应读最常见读音：不提示
+    assert not risk_hints("左边的电路变成了右边的直流通路")  # 只差轻声：不提示，也不给轻声锁定
 
 
 def test_polyphone_hint_says_what_to_listen_for():

@@ -69,6 +69,9 @@ def risk_hints(text: str, pronunciations: list[dict[str, str]] | None = None) ->
             # 在词库词里的读音由词决定；按上下文应读最常见读音时，TTS 模型一般也会读对。都不提示
             if r.in_phrase or guess is None or guess == common:
                 continue
+            # 只差轻声（左边 bian5 / biān）：模型按上下文自然会读轻，锁成轻声反而读怪（第13课「左边的」），不提示
+            if guess[:-1] == common[:-1] and "5" in (guess[-1], common[-1]):
+                continue
             # pypinyin 的单字读音作第二意见：一致就明确提示，不一致就把两种读音都列出来
             options = [x for x in dict.fromkeys([guess, r.lexicon]) if x]
             if len(options) == 1:

@@ -15,6 +15,7 @@ from __future__ import annotations
 import functools
 import json
 import logging
+import re
 import secrets
 import threading
 from collections import deque
@@ -160,14 +161,30 @@ def _check_pronunciations(prons: list[Pronunciation], source: str) -> list[dict[
     return out
 
 
+UNHINTED_LOCK_PREFIX = "试听："
+
+
+def _unhinted(synth: str, prons: list[dict[str, str]], locks: list[dict[str, str]]) -> list[dict[str, str]]:
+    """AI 锁定的词里，系统没有给出多音字提示的那些。试用中这类锁定反而让模型读怪了（「左边的」锁成轻声）。"""
+    spots = [h["start"] for h in risk_hints(synth, prons) if h["kind"] == "polyphone"]
+    out = []
+    for lk in locks:
+        hits = [m.start() for m in re.finditer(re.escape(lk["word"]), synth)]
+        if not any(a <= i < a + len(lk["word"]) for a in hits for i in spots):
+            out.append(lk)
+    return out
+
+
 def _drafts(
     session: Any, project: Project, segments: list[SegmentInput]
-) -> tuple[list[SegmentDraft], list[tuple[int, str]]]:
-    """返回 (片段, 未采用的读音标注)。读音标注有误不拒绝整批写入：只跳过那一条，交回给 AI 单独修正，
-    避免为一条标注重发全部分段（试用中整篇重发一次要两三分钟）。"""
+) -> tuple[list[SegmentDraft], list[tuple[int, str]], list[tuple[int, dict[str, str]]]]:
+    """返回 (片段, 未采用的读音标注, 没有系统提示的锁定)。读音标注有误不拒绝整批写入：只跳过那一条，交回给 AI 单独修正，
+    避免为一条标注重发全部分段（试用中整篇重发一次要两三分钟）。没有提示的锁定照常采用（系统也会漏报），
+    但在片段上标出「试听」，让用户重点听。"""
     dictionary = load_dictionary(session)
     drafts = []
     skipped: list[tuple[int, str]] = []
+    unhinted: list[tuple[int, dict[str, str]]] = []
     for i, seg in enumerate(segments):
         source = seg.text.strip()
         synth, prons, warns = finalize(source, dictionary, project.subject)
@@ -179,13 +196,17 @@ def _drafts(
                 mine.append({"word": p.word, "pinyin": normalize_pinyin(p.pinyin)})
         words = {p["word"] for p in mine}
         merged = [*mine, *[p for p in prons if p["word"] not in words]]
+        loose = _unhinted(synth, prons, mine)
+        unhinted += [(i, lk) for lk in loose]
+        warns = [*warns, *[f"{UNHINTED_LOCK_PREFIX}AI 锁定了系统没有提示的读音「{lk['word']}」= {lk['pinyin']}，"
+                           "锁定可能让声调变怪，请重点听；不需要就清除锁定" for lk in loose]]
         drafts.append(SegmentDraft(
             text=synth, source_text=source, style=seg.style, emotion=STYLE_EMOTION[seg.style],
             speed=seg.speed, pause_after_ms=seg.pause_after_ms,
             pronunciations=[Pronunciation(**p) for p in merged],
             warnings=[f"AI 提示：{n}" for n in seg.notes] + warns,
         ))
-    return drafts, skipped
+    return drafts, skipped, unhinted
 
 
 # ---- 工具 -----------------------------------------------------------------
@@ -274,23 +295,35 @@ def _register_tools(srv: MCPServer) -> None:
                     f"该文稿已有 {generated} 段生成了音频，替换分段会删除这些音频（相同文本再次生成时不会重复推理的缓存也会清除）。"
                     "请先征得用户同意，再带 discard_audio=true 重试；替换前的分段会保留快照，用户可在网页上撤销。"
                 )
-            drafts, skipped = _drafts(s, p, segments)
+            drafts, skipped, unhinted = _drafts(s, p, segments)
             if mode and mode != p.mode:
                 p.mode = mode
             if not p.original_text:
                 p.original_text = "\n".join(texts)
             projects_api.replace_project_segments(s, p, drafts, "ai")
-            warnings = [w for d in drafts for w in d.warnings if not w.startswith("AI 提示")]
+            warnings = [w for d in drafts for w in d.warnings
+                        if not w.startswith(("AI 提示", UNHINTED_LOCK_PREFIX))]
+            ordered = sorted(p.segments, key=lambda x: x.idx)
+            ids = [seg.id for seg in ordered]
             out: dict[str, Any] = {
                 "ok": True, "segment_count": len(drafts),
                 "pronunciations": sum(len(d.pronunciations) for d in drafts),
                 "warnings": warnings[:20], "web_path": f"/projects/{p.id}",
                 "undo": "用户可在网页文稿页点「撤销」恢复替换前的分段",
+                # 写回后的结果直接返回，不必再 get_project 核对（试用中 AI 写回后反复查看占了好几步）
+                "segments": [{"id": seg.id, "text": seg.text,
+                              **({"pronunciations": seg.pronunciations} if seg.pronunciations else {}),
+                              **({"hints": [h.text for h in hs]} if (hs := projects_api._segment_out(s, seg).hints) else {})}
+                             for seg in ordered],
             }
+            nexts = []
             if skipped:
-                ids = [seg.id for seg in sorted(p.segments, key=lambda x: x.idx)]
                 out["skipped_pronunciations"] = [{"segment_id": ids[i], "index": i, "problem": err} for i, err in skipped]
-                out["next"] = "分段已写入；这几条读音标注未采用。需要的话用 update_segment 单独修正，不要重发全部分段"
+                nexts.append("这几条读音标注未采用，需要的话用 update_segment 单独修正，不要重发全部分段")
+            if unhinted:
+                out["unhinted_locks"] = [{"segment_id": ids[i], "index": i, **lk} for i, lk in unhinted]
+                nexts.append("unhinted_locks 是系统没有提示的锁定，已标为需要试听；没有可靠依据的请用 update_segment 清除")
+            out["next"] = "；".join(nexts) if nexts else "已写入，结果见 segments，无需再 get_project 核对"
             return out
 
     @srv.tool(title="修改片段", annotations=rw)

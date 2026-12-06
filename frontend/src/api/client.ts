@@ -53,9 +53,15 @@ export const QC_LABELS: Record<string, string> = {
   unchecked: '未回检',
 }
 
-/** 需要人工试听的片段：回检未通过、没做回检，或有多音字等风险提示 */
+/** 需要人工试听的片段：回检未通过、没做回检、有多音字等风险提示，或 AI 锁定了系统没有提示的读音（警告以「试听：」开头） */
 export function needsListening(s: S['SegmentOut']): boolean {
-  return !!s.current_audio_id && (s.qc_state === 'review' || s.qc_state === 'unchecked' || (s.hints?.length ?? 0) > 0)
+  return (
+    !!s.current_audio_id &&
+    (s.qc_state === 'review' ||
+      s.qc_state === 'unchecked' ||
+      (s.hints?.length ?? 0) > 0 ||
+      s.warnings.some((w) => w.startsWith('试听：')))
+  )
 }
 
 export const STATUS_LABELS: Record<string, string> = {

@@ -36,7 +36,10 @@ notes：提醒人工校对的事项（读音拿不准、公式有歧义），没
 - 格式 {"word": "重根", "pinyin": "chong2 gen1"}：带声调数字，轻声写 5（的 → de5），音节数与汉字数一致。
 - 不要凭印象断言读音。认为提示或系统读法不对时，写进 notes 并给出依据（《现代汉语词典》、教材、行业标准）；
   说不出依据就只写「读音待人工确认」，不要锁定。
-- set_segments 里有误的读音标注不会拒绝整批写入，只跳过并在 skipped_pronunciations 里列出；需要时用 update_segment 单独修正，不要重发全部分段。""",
+- set_segments 里有误的读音标注不会拒绝整批写入，只跳过并在 skipped_pronunciations 里列出；需要时用 update_segment 单独修正，不要重发全部分段。
+- 锁定了没有提示的位置，会在 unhinted_locks 里列出，并标为需要试听；没有可靠依据的锁定请清除。
+- 不要锁轻声（拼音带 5，「的」以外）：模型按上下文自然会读轻，锁定反而读怪（试用中「左边的」锁成 bian5 de5 后声调怪异）。
+- set_segments 的返回已包含写入后的每段朗读文本、读音标注和提示（segments），不需要再 get_project 核对。""",
     "pronunciation": """# 读音
 - 多音字默认由 TTS 模型按上下文判断，常见词基本正确。
 - 片段级标注（set_segments / update_segment 的 pronunciations）：只影响这一段。
