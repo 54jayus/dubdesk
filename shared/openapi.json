@@ -1964,7 +1964,7 @@
           "settings"
         ],
         "summary": "Change Access Token",
-        "description": "修改网页访问口令：之后所有设备都要用新口令重新登录。",
+        "description": "修改网页访问口令：之后其他设备都要用新口令重新登录；当前通过 Cookie 登录的浏览器自动续签。",
         "operationId": "change_access_token_api_v1_settings_access_token_post",
         "requestBody": {
           "content": {
@@ -3159,6 +3159,11 @@
           "auth_required": {
             "type": "boolean",
             "title": "Auth Required"
+          },
+          "dev_no_auth": {
+            "type": "boolean",
+            "title": "Dev No Auth",
+            "default": false
           },
           "llm_configured": {
             "type": "boolean",

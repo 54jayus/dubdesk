@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 
-from app.core.auth import check_token, is_authenticated, require_auth, session_value
+from app.core.auth import auth_bypassed, check_token, is_authenticated, require_auth, session_value
 from app.core.config import APP_VERSION, get_settings
 from app.engines.registry import get_manager
 from app.schemas import (
@@ -29,12 +29,14 @@ router = APIRouter()
 
 
 @router.get("/health", response_model=HealthOut, tags=["system"])
-def health() -> HealthOut:
+def health(request: Request) -> HealthOut:
     s = get_settings()
+    bypassed = auth_bypassed(request)
     return HealthOut(
         status="ok",
         version=APP_VERSION,
-        auth_required=bool(s.app_access_token),
+        auth_required=bool(s.app_access_token) and not bypassed,
+        dev_no_auth=bypassed,
         llm_configured=LLMClient(s).configured,
         ffmpeg=ffmpeg.available(),
         default_engine=s.default_engine,
@@ -45,13 +47,17 @@ def health() -> HealthOut:
 @router.get("/auth/status", response_model=AuthStatus, tags=["auth"])
 def auth_status(request: Request) -> AuthStatus:
     s = get_settings()
-    return AuthStatus(authenticated=is_authenticated(request), auth_required=bool(s.app_access_token))
+    bypassed = auth_bypassed(request)
+    return AuthStatus(
+        authenticated=is_authenticated(request),
+        auth_required=bool(s.app_access_token) and not bypassed,
+    )
 
 
 @router.post("/auth/login", response_model=AuthStatus, tags=["auth"])
-def login(body: LoginIn, response: Response) -> AuthStatus:
+def login(body: LoginIn, request: Request, response: Response) -> AuthStatus:
     s = get_settings()
-    if not s.app_access_token:
+    if not s.app_access_token or auth_bypassed(request):
         return AuthStatus(authenticated=True, auth_required=False)
     if not check_token(body.token):
         raise HTTPException(401, "口令错误")
@@ -63,10 +69,14 @@ def login(body: LoginIn, response: Response) -> AuthStatus:
 
 
 @router.post("/auth/logout", response_model=AuthStatus, tags=["auth"])
-def logout(response: Response) -> AuthStatus:
+def logout(request: Request, response: Response) -> AuthStatus:
     s = get_settings()
+    bypassed = auth_bypassed(request)
     response.delete_cookie(s.cookie_name)
-    return AuthStatus(authenticated=not s.app_access_token, auth_required=bool(s.app_access_token))
+    return AuthStatus(
+        authenticated=not s.app_access_token or bypassed,
+        auth_required=bool(s.app_access_token) and not bypassed,
+    )
 
 
 @router.get("/engines", response_model=list[EngineOut], tags=["system"], dependencies=[Depends(require_auth)])

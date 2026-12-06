@@ -18,6 +18,8 @@ class Settings(BaseSettings):
 
     # 访问口令；为空时不鉴权（仅限本机开发）
     app_access_token: str = ""
+    # 本机调试免口令：仅对本机回环地址（127.0.0.1 / ::1）跳过口令校验，不修改已保存的口令
+    dev_no_auth: bool = False
     cookie_name: str = "dubdesk_session"
 
     storage_dir: Path = REPO_DIR / "storage"

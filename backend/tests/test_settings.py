@@ -53,6 +53,43 @@ def test_change_access_token(client):
     assert client.get("/api/v1/projects").status_code == 200
 
 
+def test_change_access_token_refreshes_browser_cookie(client):
+    from fastapi.testclient import TestClient
+
+    browser = TestClient(client.app)
+    assert browser.post("/api/v1/auth/login", json={"token": "test-token"}).status_code == 200
+    old_cookie = browser.cookies.get(get_settings().cookie_name)
+    assert browser.post("/api/v1/settings/access-token", json={"current": "test-token", "new": "newpass2"}).status_code == 204
+    # 当前浏览器 Cookie 自动续签，不会立刻 401
+    assert browser.get("/api/v1/settings/general").status_code == 200
+    assert browser.cookies.get(get_settings().cookie_name) != old_cookie
+    # 其他持旧 Cookie 的设备失效
+    other = TestClient(client.app)
+    other.cookies.set(get_settings().cookie_name, old_cookie or "")
+    assert other.get("/api/v1/projects").status_code == 401
+
+
+def test_dev_no_auth_only_loopback(client):
+    from fastapi.testclient import TestClient
+
+    s = get_settings()
+    s.dev_no_auth = True
+    try:
+        # 非回环客户端（如局域网 IP）仍必须鉴权
+        lan = TestClient(client.app, client=("192.168.1.50", 12345))
+        assert lan.get("/api/v1/health").json()["dev_no_auth"] is False
+        assert lan.get("/api/v1/auth/status").json() == {"authenticated": False, "auth_required": True}
+        assert lan.get("/api/v1/projects").status_code == 401
+        # 本机回环地址免口令
+        local = TestClient(client.app, client=("127.0.0.1", 12345))
+        h = local.get("/api/v1/health").json()
+        assert h["dev_no_auth"] is True and h["auth_required"] is False
+        assert local.get("/api/v1/auth/status").json() == {"authenticated": True, "auth_required": False}
+        assert local.get("/api/v1/projects").status_code == 200
+    finally:
+        s.dev_no_auth = False
+
+
 def test_llm_probe(client, monkeypatch):
     seen = {}
 

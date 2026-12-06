@@ -672,7 +672,7 @@ export interface paths {
         put?: never;
         /**
          * Change Access Token
-         * @description 修改网页访问口令：之后所有设备都要用新口令重新登录。
+         * @description 修改网页访问口令：之后其他设备都要用新口令重新登录；当前通过 Cookie 登录的浏览器自动续签。
          */
         post: operations["change_access_token_api_v1_settings_access_token_post"];
         delete?: never;
@@ -1103,6 +1103,11 @@ export interface components {
             version: string;
             /** Auth Required */
             auth_required: boolean;
+            /**
+             * Dev No Auth
+             * @default false
+             */
+            dev_no_auth?: boolean;
             /** Llm Configured */
             llm_configured: boolean;
             /** Ffmpeg */

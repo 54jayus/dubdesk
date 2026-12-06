@@ -60,7 +60,9 @@ async def lifespan(app: FastAPI):
                 log.exception("预加载引擎 %s 失败", settings.default_engine)
 
         threading.Thread(target=_preload, name="engine-preload", daemon=True).start()
-    if not settings.app_access_token:
+    if settings.dev_no_auth:
+        log.warning("已开启 DEV_NO_AUTH 调试模式：仅本机回环地址（127.0.0.1 / ::1）免口令访问")
+    elif not settings.app_access_token:
         log.warning("未设置 APP_ACCESS_TOKEN，接口不鉴权，仅适合本机开发")
     token_cache.invalidate()
     async with app.state.mcp.session_manager.run():

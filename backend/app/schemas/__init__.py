@@ -48,6 +48,7 @@ class HealthOut(BaseModel):
     status: str
     version: str
     auth_required: bool
+    dev_no_auth: bool = False
     llm_configured: bool
     ffmpeg: bool
     default_engine: str

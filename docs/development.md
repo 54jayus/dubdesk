@@ -24,6 +24,7 @@ copy .env.example .env
 - 测试：`.\.venv\Scripts\python -m pytest`
 - 代码检查：`.\.venv\Scripts\ruff check app tests`
 - 未设置 `APP_ACCESS_TOKEN` 时接口不鉴权，仅限本机开发。
+- 如果数据库里已经设置过访问口令，开发调试时可用 `.\scripts\start.ps1 -Dev -NoAuth`（或设置环境变量 `DEV_NO_AUTH=true`），仅对本机回环地址免口令且不改动正式口令。
 
 ## Web 客户端
 

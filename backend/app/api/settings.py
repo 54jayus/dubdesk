@@ -8,11 +8,11 @@ from __future__ import annotations
 import secrets
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.core.auth import require_auth
+from app.core.auth import require_auth, session_value
 from app.core.config import get_settings
 from app.core.db import get_session
 from app.engines.registry import get_manager
@@ -228,12 +228,28 @@ def patch_general(body: GeneralPatch, session: Session = Depends(get_session)) -
 
 
 @router.post("/access-token", status_code=204)
-def change_access_token(body: TokenChange, session: Session = Depends(get_session)) -> None:
-    """修改网页访问口令：之后所有设备都要用新口令重新登录。"""
+def change_access_token(
+    body: TokenChange,
+    request: Request,
+    response: Response,
+    session: Session = Depends(get_session),
+) -> None:
+    """修改网页访问口令：之后其他设备都要用新口令重新登录；当前通过 Cookie 登录的浏览器自动续签。"""
     s = get_settings()
     if s.app_access_token and not secrets.compare_digest(body.current.encode(), s.app_access_token.encode()):
         raise HTTPException(400, "当前口令不正确")
-    app_settings.save(session, s, {"app_access_token": body.new.strip()})
+    new_token = body.new.strip()
+    if len(new_token) < 6:
+        raise HTTPException(422, "新口令去掉首尾空白后至少 6 位")
+    app_settings.save(session, s, {"app_access_token": new_token})
+    if request.cookies.get(s.cookie_name):
+        response.set_cookie(
+            s.cookie_name,
+            session_value(new_token),
+            httponly=True,
+            samesite="lax",
+            max_age=60 * 60 * 24 * 30,
+        )
 
 
 @router.post("/llm/models", response_model=LlmProbeResult)

@@ -19,10 +19,23 @@ def check_token(candidate: str) -> bool:
     return bool(token) and secrets.compare_digest(candidate.encode(), token.encode())
 
 
+LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
+
+
+def is_loopback(request: Request) -> bool:
+    host = request.client.host if request.client else ""
+    return host in LOOPBACK_HOSTS
+
+
+def auth_bypassed(request: Request) -> bool:
+    """调试免口令模式：仅本机回环请求放行，不影响局域网鉴权。"""
+    return get_settings().dev_no_auth and is_loopback(request)
+
+
 def is_authenticated(request: Request) -> bool:
     settings = get_settings()
     token = settings.app_access_token
-    if not token:
+    if not token or auth_bypassed(request):
         return True
     cookie = request.cookies.get(settings.cookie_name)
     if cookie and secrets.compare_digest(cookie, session_value(token)):
