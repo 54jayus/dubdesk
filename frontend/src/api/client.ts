@@ -7,6 +7,8 @@ export type Backup = S['BackupOut']
 export type AuthStatus = S['AuthStatus']
 export type Engine = S['EngineOut']
 export type Voice = S['VoiceOut']
+/** package：交付包（整篇音频 + manifest.json 时间轴 + 字幕 + 分段音频），格式见 docs/export-format.md */
+export type ExportFormat = 'wav' | 'mp3' | 'zip' | 'package'
 export type VoiceReference = S['VoiceReferenceOut']
 export type VoiceIn = S['VoiceIn']
 export type VoicePatch = S['VoicePatch']
@@ -179,8 +181,12 @@ export const api = {
     generate: (id: number, segment_ids: number[] | null = null, force = false) =>
       req<Job>('POST', `/projects/${id}/generate`, { segment_ids, force }),
     jobs: (id: number) => req<Job[]>('GET', `/projects/${id}/jobs${q({ limit: 5 })}`),
-    export: (id: number, format: 'wav' | 'mp3' | 'zip', title: string) =>
-      download('POST', `/projects/${id}/export${q({ format })}`, `${title}.${format}`),
+    export: (id: number, format: ExportFormat, title: string) =>
+      download(
+        'POST',
+        `/projects/${id}/export${q({ format })}`,
+        format === 'package' ? `${title}_交付包.zip` : `${title}.${format}`,
+      ),
   },
 
   segments: {

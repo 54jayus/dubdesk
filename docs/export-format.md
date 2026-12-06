@@ -1,0 +1,77 @@
+# 交付包格式（dubdesk.export v1）
+
+DubDesk 把一篇文稿的配音结果导出为**交付包**：一个 zip，包含整篇音频、时间轴清单、字幕和分段音频。
+剪辑工程、课件视频合成、播放器等其他项目只依赖这个格式，不依赖 DubDesk 的数据库或接口。
+
+- 网页：文稿页「交付包」按钮（全部片段生成后可用）。
+- 接口：`POST /api/v1/projects/{id}/export?format=package` 下载 zip；
+  `GET /api/v1/projects/{id}/timeline` 只返回清单（不打包音频），适合程序先查时间轴。
+- 机器可读的约定：[`shared/export.schema.json`](../shared/export.schema.json)（JSON Schema 2020-12），读取方可以用它校验。
+
+## 包内文件
+
+```
+<文稿标题>_交付包.zip
+├── manifest.json     时间轴清单（下文）
+├── audio.wav         整篇音频：单声道 16 位 PCM，片段之间按设定插入停顿
+├── subtitles.srt     字幕，UTF-8
+└── segments/
+    ├── 001.wav       各片段的音频（与 audio.wav 里对应部分相同，不含之后的停顿）
+    └── …
+```
+
+## manifest.json
+
+```json
+{
+  "format": "dubdesk.export",
+  "version": 1,
+  "generator": "DubDesk 0.1.0",
+  "generated_at": "2026-12-06T08:00:00+00:00",
+  "project": { "id": 4, "title": "第13课 共射静态分析", "subject": "electrical", "mode": "conservative",
+               "voice": { "id": 2, "name": "倪海燕（内部测试）" } },
+  "audio": { "file": "audio.wav", "sample_rate": 22050, "channels": 1, "duration": 272.083 },
+  "subtitles": { "srt": "subtitles.srt" },
+  "sections": [
+    { "index": 1, "label": "第 1 页", "start": 0.0, "end": 14.62, "segments": [1, 2] },
+    { "index": 2, "label": "第 2 页", "start": 14.62, "end": 41.3, "segments": [3, 4, 5, 6] }
+  ],
+  "segments": [
+    { "index": 1, "id": 120, "start": 0.0, "end": 6.84, "pause_after": 0.6,
+      "text": "同学们好，欢迎来到今天的微课课堂。", "spoken_text": "同学们好，欢迎来到今天的微课课堂。",
+      "style": "explanation", "section": 1, "file": "segments/001.wav", "qc": "pass" }
+  ]
+}
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `format` / `version` | 固定为 `dubdesk.export` / `1`。读取方先检查这两项 |
+| `audio.duration` | 整篇时长（秒）。所有时间都是相对 `audio.wav` 开头的秒数，保留 3 位小数 |
+| `segments[].start` / `end` | 这一段语音的起止时刻，`end` 不含之后的停顿 |
+| `segments[].pause_after` | 之后的停顿秒数，下一段的 `start` = 这一段的 `end` + `pause_after`；最后一段为 0 |
+| `segments[].text` | 原文写法（`IBQ=20μA`），用于字幕和显示 |
+| `segments[].spoken_text` | 实际朗读的文本（`I B Q等于二十微安`），用于核对读法 |
+| `segments[].section` | 所在节的 `index`；原文没有结构标记时为 `null` |
+| `segments[].qc` | 质检结论：`pass` 通过 / `retried` 重试后通过 / `review` 待确认 / `confirmed` 人工已确认 / `unchecked` 未回检 |
+| `sections` | 原文中独占一行的 `【…】` 标记（如 `【第 3 页】`）切出的节，见下文 |
+
+### 节（sections）：按页时间轴
+
+讲稿里的 `【第 N 页】` 等结构标记不朗读，但决定了课件翻页的位置。导出时 DubDesk 把每个片段与原文对齐，
+记下它落在哪个标记之后：
+
+- 各节**首尾相接、覆盖整段音频**：第一节从 0 开始，每节结束在下一节第一段开始的时刻（含中间的停顿），
+  最后一节结束在音频末尾。在 `start` 时刻切到这一页即可，不会出现空档。
+- 跨页的片段按它开头所在的页计；标记之前的开场白算第一节。
+- 自然口语模式改写过、和原文对不上的片段，沿用前一段的页。
+- 没有片段的标记不出现，所以 `index` 可能不连续；以 `label` 显示、以 `index` 关联。
+
+### 字幕（subtitles.srt）
+
+每段一条或几条：显示原文写法，去掉句末标点；超过 28 字时在句内标点处拆开，按字数在这一段的时间内分配。
+
+## 版本约定
+
+- 只增加字段时 `version` 不变，读取方应**忽略不认识的字段**。
+- 删除、改名或改变已有字段含义时 `version` 加 1，并在本文档写明差异。

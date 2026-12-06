@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import SegmentCard from '../components/SegmentCard.vue'
-import { api, errorMessage, needsListening, STATUS_LABELS, type Engine, type Job, type Mode, type Project, type Subject, type Segment, type Voice } from '../api/client'
+import { api, errorMessage, needsListening, STATUS_LABELS, type Engine, type ExportFormat, type Job, type Mode, type Project, type Subject, type Segment, type Voice } from '../api/client'
 import { confirmDialog, toast } from '../ui'
 
 const props = defineProps<{ id: number }>()
@@ -228,7 +228,7 @@ async function cancel() {
   }
 }
 
-async function exportAs(format: 'wav' | 'mp3' | 'zip') {
+async function exportAs(format: ExportFormat) {
   if (!project.value) return
   exporting.value = format
   try {
@@ -356,7 +356,14 @@ onBeforeUnmount(() => {
           <div class="export row">
             <button class="btn" :disabled="!!exporting || doneCount < segments.length" :title="doneCount < segments.length ? '全部片段生成后才能导出' : ''" @click="exportAs('wav')">{{ exporting === 'wav' ? '导出中…' : '导出 WAV' }}</button>
             <button class="btn" :disabled="!!exporting || doneCount < segments.length" @click="exportAs('mp3')">MP3</button>
-            <button class="btn" :disabled="!!exporting || doneCount < segments.length" @click="exportAs('zip')">分段 ZIP</button>
+            <button
+              class="btn"
+              :disabled="!!exporting || doneCount < segments.length"
+              title="整篇音频、按页时间轴（manifest.json）、SRT 字幕和分段音频，供剪辑或其他程序使用"
+              @click="exportAs('package')"
+            >
+              {{ exporting === 'package' ? '打包中…' : '交付包' }}
+            </button>
           </div>
         </div>
         <label v-if="doneCount" class="check small filter" title="回检未通过、未回检，或有多音字、字母等风险提示的片段">

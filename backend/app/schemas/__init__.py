@@ -377,7 +377,7 @@ class JobOut(ORM):
     items: list[JobItemOut]
 
 
-ExportFormat = Literal["wav", "mp3", "zip"]
+ExportFormat = Literal["wav", "mp3", "zip", "package"]
 
 
 # ---- 词典 -----------------------------------------------------------------

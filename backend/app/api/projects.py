@@ -5,6 +5,7 @@ import tempfile
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
@@ -33,6 +34,7 @@ from app.schemas import (
     SegmentsReplace,
     SnapshotInfo,
 )
+from app.services import export as export_service
 from app.services.audio import ffmpeg, processing
 from app.services.dictionary import load_dictionary
 from app.services.generation.service import GenerationError, create_job
@@ -328,6 +330,31 @@ def cancel_job(job_id: int, session: Session = Depends(get_session)) -> Job:
 
 
 # ---- 导出 -----------------------------------------------------------------
+def _export_parts(session: Session, p: Project) -> list[export_service.Part]:
+    settings = get_settings()
+    parts: list[export_service.Part] = []
+    missing = []
+    for seg in p.segments:
+        audio = session.get(SegmentAudio, seg.current_audio_id) if seg.current_audio_id else None
+        if audio is None:
+            missing.append(seg.idx + 1)
+            continue
+        parts.append(export_service.Part(seg, settings.storage_dir / audio.processed_path, _qc_state(seg, audio)))
+    if missing:
+        raise HTTPException(400, f"以下片段尚未生成：{', '.join(map(str, missing[:20]))}")
+    if not parts:
+        raise HTTPException(400, "文稿没有片段")
+    return parts
+
+
+@router.get("/projects/{project_id}/timeline")
+def project_timeline(project_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    """交付包里的 manifest.json（不写音频文件，只计算时间）。格式见 docs/export-format.md。"""
+    p = _get_project(session, project_id)
+    voice = session.get(Voice, p.voice_id) if p.voice_id else None
+    return export_service.build_manifest(p, _export_parts(session, p), voice.name if voice else None, None)
+
+
 @router.post("/projects/{project_id}/export")
 def export_project(
     project_id: int,
@@ -337,22 +364,17 @@ def export_project(
 ) -> FileResponse:
     settings = get_settings()
     p = _get_project(session, project_id)
-    parts: list[tuple[Path, int, Segment]] = []
-    missing = []
-    for seg in p.segments:
-        audio = session.get(SegmentAudio, seg.current_audio_id) if seg.current_audio_id else None
-        if audio is None:
-            missing.append(seg.idx + 1)
-            continue
-        parts.append((settings.storage_dir / audio.processed_path, seg.pause_after_ms, seg))
-    if missing:
-        raise HTTPException(400, f"以下片段尚未生成：{', '.join(map(str, missing[:20]))}")
-    if not parts:
-        raise HTTPException(400, "文稿没有片段")
+    export_parts = _export_parts(session, p)
+    parts = [(x.path, x.segment.pause_after_ms, x.segment) for x in export_parts]
 
     workdir = Path(tempfile.mkdtemp(dir=settings.storage_dir / "tmp"))
     background.add_task(shutil.rmtree, workdir, True)
     safe_title = "".join(c for c in p.title if c not in '\\/:*?"<>|').strip() or f"project{p.id}"
+
+    if format == "package":
+        voice = session.get(Voice, p.voice_id) if p.voice_id else None
+        zpath = export_service.write_package(p, export_parts, voice.name if voice else None, workdir, safe_title)
+        return FileResponse(zpath, media_type="application/zip", filename=zpath.name)
 
     if format == "zip":
         buf = workdir / f"{safe_title}.zip"

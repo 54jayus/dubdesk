@@ -137,24 +137,43 @@ def audio_check(text: str, audio: np.ndarray, sr: int) -> tuple[list[str], bool]
     return warns, severe
 
 
-def concat(parts: list[tuple[Path, int]], dst: Path, sr: int | None = None) -> float:
-    """拼接 [(wav 路径, 之后停顿毫秒)]，返回总时长。最后一段之后的停顿不保留。"""
+@dataclass
+class Concatenated:
+    duration: float
+    sample_rate: int
+    spans: list[tuple[float, float]]  # 每段在整篇里的起止秒数（不含之后的停顿）
+
+
+def concat_timed(parts: list[tuple[Path, int]], dst: Path | None, sr: int | None = None) -> Concatenated:
+    """拼接 [(wav 路径, 之后停顿毫秒)]，记下每段的起止时间。最后一段之后的停顿不保留。
+    dst 为 None 时只计算时间、不写文件。"""
     chunks: list[np.ndarray] = []
+    spans: list[tuple[float, float]] = []
     target_sr = sr
+    pos = 0
     for i, (path, pause_ms) in enumerate(parts):
         audio, file_sr = read_mono(path)
         if target_sr is None:
             target_sr = file_sr
         if file_sr != target_sr:
             audio = _resample(audio, file_sr, target_sr)
+        spans.append((pos / target_sr, (pos + len(audio)) / target_sr))
         chunks.append(audio)
+        pos += len(audio)
         if i < len(parts) - 1 and pause_ms > 0:
-            chunks.append(np.zeros(int(target_sr * pause_ms / 1000), np.float32))
+            gap = int(target_sr * pause_ms / 1000)
+            chunks.append(np.zeros(gap, np.float32))
+            pos += gap
     if target_sr is None:
         raise ValueError("没有可拼接的音频")
-    full = np.concatenate(chunks) if chunks else np.zeros(1, np.float32)
-    write_wav(dst, full, target_sr)
-    return len(full) / target_sr
+    if dst is not None:
+        write_wav(dst, np.concatenate(chunks) if chunks else np.zeros(1, np.float32), target_sr)
+    return Concatenated(pos / target_sr, target_sr, spans)
+
+
+def concat(parts: list[tuple[Path, int]], dst: Path, sr: int | None = None) -> float:
+    """拼接 [(wav 路径, 之后停顿毫秒)]，返回总时长。最后一段之后的停顿不保留。"""
+    return concat_timed(parts, dst, sr).duration
 
 
 def _resample(audio: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:

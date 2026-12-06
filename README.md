@@ -9,7 +9,7 @@
 - **AI 助手接入（MCP）**：在 Claude Code、Codex、opencode、Cherry Studio 等客户端的对话里直接处理文稿，用客户端现有的模型，无需另配 API。
 - **云端 LLM**（可选）：网页里一键预处理用；只做文本理解，语音合成完全在本地。
 
-设计文档见 [docs/design.md](docs/design.md)。
+设计文档见 [docs/design.md](docs/design.md)。其他项目使用配音结果时，按 [交付包格式](docs/export-format.md)（整篇音频 + 按页时间轴 + 字幕）读取。
 
 ## 当前进度
 
@@ -78,7 +78,7 @@ npm run dev
 ```
 backend/    服务端：API 服务 + 推理引擎适配器
 frontend/   Web 客户端
-shared/     由服务端导出的 OpenAPI 协议
+shared/     由服务端导出的 OpenAPI 协议、交付包清单的 JSON Schema
 config/     文本规则（符号、单位读法，多音字提示表）
 scripts/    安装、启动、导出协议、模型评测
 docs/       设计、部署、开发、模型评测文档

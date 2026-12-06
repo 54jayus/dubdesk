@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/54jayus/dubdesk/blob/main/shared/export.schema.json",
+  "title": "DubDesk 交付包清单（manifest.json）",
+  "description": "DubDesk 导出的交付包里的时间轴清单。说明见 docs/export-format.md。时间单位：秒，相对 audio.wav 开头。",
+  "type": "object",
+  "required": ["format", "version", "generator", "generated_at", "project", "audio", "subtitles", "sections", "segments"],
+  "properties": {
+    "format": { "const": "dubdesk.export" },
+    "version": { "const": 1, "description": "不兼容的改动才会提高；新增字段不提高，读取方应忽略不认识的字段" },
+    "generator": { "type": "string", "description": "如 DubDesk 0.1.0" },
+    "generated_at": { "type": "string", "format": "date-time" },
+    "project": {
+      "type": "object",
+      "required": ["id", "title", "subject", "mode", "voice"],
+      "properties": {
+        "id": { "type": "integer" },
+        "title": { "type": "string" },
+        "subject": { "enum": ["general", "math", "electrical"] },
+        "mode": { "enum": ["conservative", "natural"] },
+        "voice": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["id", "name"],
+              "properties": { "id": { "type": "integer" }, "name": { "type": ["string", "null"] } }
+            }
+          ]
+        }
+      }
+    },
+    "audio": {
+      "type": "object",
+      "required": ["file", "sample_rate", "channels", "duration"],
+      "properties": {
+        "file": { "const": "audio.wav" },
+        "sample_rate": { "type": "integer", "minimum": 1 },
+        "channels": { "const": 1 },
+        "duration": { "type": "number", "minimum": 0 }
+      }
+    },
+    "subtitles": {
+      "type": "object",
+      "required": ["srt"],
+      "properties": { "srt": { "const": "subtitles.srt" } }
+    },
+    "sections": {
+      "description": "原文里独占一行的【…】标记（如【第 3 页】）切出的节，按顺序首尾相接、覆盖整段音频；原文没有标记时为空数组",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["index", "label", "start", "end", "segments"],
+        "properties": {
+          "index": { "type": "integer", "minimum": 1, "description": "标记在原文中的序号，从 1 开始；没有片段的标记不出现，序号可能不连续" },
+          "label": { "type": "string", "description": "标记里的文字，如「第 3 页」" },
+          "start": { "type": "number", "minimum": 0 },
+          "end": { "type": "number", "minimum": 0 },
+          "segments": { "type": "array", "items": { "type": "integer", "minimum": 1 } }
+        }
+      }
+    },
+    "segments": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["index", "id", "start", "end", "pause_after", "text", "spoken_text", "style", "section", "file", "qc"],
+        "properties": {
+          "index": { "type": "integer", "minimum": 1 },
+          "id": { "type": "integer", "description": "DubDesk 内部片段编号，仅供回查" },
+          "start": { "type": "number", "minimum": 0 },
+          "end": { "type": "number", "minimum": 0, "description": "这一段语音结束的时刻，不含之后的停顿" },
+          "pause_after": { "type": "number", "minimum": 0, "description": "之后的停顿秒数；最后一段为 0" },
+          "text": { "type": "string", "description": "原文写法（IBQ=20μA），用于字幕和显示" },
+          "spoken_text": { "type": "string", "description": "实际朗读的文本（I B Q等于二十微安）" },
+          "style": { "enum": ["explanation", "question", "emphasis", "example", "reasoning", "summary"] },
+          "section": { "type": ["integer", "null"], "description": "所在节的 index；原文没有标记时为 null" },
+          "file": { "type": "string", "pattern": "^segments/\\d{3,}\\.wav$" },
+          "qc": {
+            "enum": ["pass", "retried", "review", "confirmed", "unchecked", null],
+            "description": "质检结论：通过 / 重试后通过 / 待确认 / 人工已确认 / 未回检"
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,3 +1,4 @@
 -r requirements.txt
 pytest>=8
 ruff>=0.5
+jsonschema>=4  # 测试：校验交付包清单符合 shared/export.schema.json

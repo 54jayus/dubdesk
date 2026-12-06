@@ -1,0 +1,64 @@
+"""把片段对应回原文的结构标记（【第 1 页】这类独占一行的标记），用于导出按页时间轴。
+
+预处理时这些标记被去掉、不朗读，片段里也不记录页码；导出时把片段文本与原文逐字对齐，
+看每段落在哪个标记之后。对齐忽略标点和空白，自然口语模式改写过的片段也能大致对上；
+对不上的片段沿用前一段的页。
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from difflib import SequenceMatcher
+
+from app.services.text.fidelity import strip_punct
+
+MIN_RUN = 3
+_SECTION_LINE_RE = re.compile(r"^\s*【([^】\n]*)】\s*$")
+
+
+@dataclass
+class Section:
+    index: int  # 从 1 开始
+    label: str  # 标记里的文字，如「第 1 页」
+
+
+def find_sections(original: str) -> tuple[list[Section], str, list[int]]:
+    """返回 (结构标记, 去标点后的正文, 正文每个字所在的标记序号；标记之前的字为 0)。"""
+    sections: list[Section] = []
+    chars: list[str] = []
+    owner: list[int] = []
+    for line in original.replace("\r\n", "\n").split("\n"):
+        m = _SECTION_LINE_RE.match(line)
+        if m:
+            sections.append(Section(len(sections) + 1, m.group(1).strip()))
+            continue
+        body = strip_punct(line)
+        chars.append(body)
+        owner.extend([len(sections)] * len(body))
+    return sections, "".join(chars), owner
+
+
+def assign_sections(original: str, segment_texts: list[str]) -> tuple[list[Section], list[int | None]]:
+    """每个片段所在的结构标记序号（从 1 开始）。原文没有结构标记时全部为 None。"""
+    sections, a, owner = find_sections(original)
+    if not sections:
+        return [], [None] * len(segment_texts)
+    keys = [strip_punct(t) for t in segment_texts]
+    b = "".join(keys)
+    to_a: dict[int, int] = {}
+    for blk in SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks():
+        if blk.size < MIN_RUN:  # 零星一两个字碰巧相同（「的」「是」）不算对上
+            continue
+        for k in range(blk.size):
+            to_a[blk.b + k] = blk.a + k
+    out: list[int | None] = []
+    pos = 0
+    prev = sections[0].index
+    for key in keys:
+        hit = next((to_a[j] for j in range(pos, pos + len(key)) if j in to_a), None)
+        pos += len(key)
+        if hit is not None:
+            prev = max(owner[hit], 1)  # 第一个标记之前的开场白算第一页
+        out.append(prev)
+    return sections, out
