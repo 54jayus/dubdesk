@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { api, errorMessage, STYLE_LABELS, type Style, type Voice, type VoiceReference } from '../api/client'
 import AudioPlayer from '../components/AudioPlayer.vue'
 import { confirmDialog, toast } from '../ui'
@@ -8,6 +8,24 @@ const voices = ref<Voice[]>([])
 const loaded = ref(false)
 const error = ref('')
 const form = reactive({ name: '', consent_note: '' })
+// 音色多时默认收起，只展开正在编辑的；只有一个音色时直接展开
+const expanded = ref(new Set<number>())
+const search = ref('')
+const filteredVoices = computed(() => {
+  const q = search.value.trim().toLowerCase()
+  return q ? voices.value.filter((v) => `${v.name} ${v.consent_note}`.toLowerCase().includes(q)) : voices.value
+})
+function toggle(id: number) {
+  const next = new Set(expanded.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  expanded.value = next
+}
+const isOpen = (v: Voice) => expanded.value.has(v.id) || voices.value.length === 1
+const defaultRef = (v: Voice) => v.references.find((r) => r.is_default) ?? v.references[0] ?? null
+/** 已有参考录音的语气，按语气表顺序 */
+const coveredStyles = (v: Voice) => Object.keys(STYLE_LABELS).filter((k) => v.references.some((r) => r.style === k))
+
 const uploads = reactive<Record<number, { file: File | null; transcript: string; style: Style; busy: boolean }>>({})
 
 function uploadState(id: number) {
@@ -36,10 +54,11 @@ async function load() {
 async function create() {
   if (!form.name.trim()) return
   try {
-    await api.voices.create({ name: form.name.trim(), description: '', consent_note: form.consent_note, default_speed: 1, engine_id: null })
-    toast(`已新建音色「${form.name.trim()}」`)
+    const v = await api.voices.create({ name: form.name.trim(), description: '', consent_note: form.consent_note, default_speed: 1, engine_id: null })
+    toast(`已新建音色「${form.name.trim()}」，接着上传参考录音`)
     form.name = form.consent_note = ''
     await load()
+    expanded.value = new Set([...expanded.value, v.id])
   } catch (e) {
     error.value = errorMessage(e)
   }
@@ -142,10 +161,41 @@ onMounted(load)
       <h2>还没有音色</h2>
       <p>在上面填写名称和授权说明，新建第一个音色，再上传参考录音。</p>
     </div>
-    <div v-for="v in voices" v-else :key="v.id" class="card voice stack">
+    <template v-else>
+    <div v-if="voices.length > 5" class="row list-head">
+      <span class="muted small">{{ voices.length }} 个音色</span>
+      <div class="spacer" />
+      <input v-model="search" class="search" placeholder="搜索名称或授权说明" aria-label="搜索音色" />
+    </div>
+    <div v-if="search && !filteredVoices.length" class="empty small">没有匹配的音色</div>
+    <div v-for="v in filteredVoices" :key="v.id" class="card voice" :class="{ open: isOpen(v) }">
+      <div class="summary">
+        <component
+          :is="voices.length > 1 ? 'button' : 'div'"
+          :type="voices.length > 1 ? 'button' : undefined"
+          class="summary-main"
+          :class="{ clickable: voices.length > 1 }"
+          :aria-expanded="voices.length > 1 ? isOpen(v) : undefined"
+          @click="voices.length > 1 && toggle(v.id)"
+        >
+          <span class="line1">
+            <span v-if="voices.length > 1" class="caret" aria-hidden="true">{{ isOpen(v) ? '▾' : '▸' }}</span>
+            <span class="sname">{{ v.name }}</span>
+          </span>
+          <span class="line2 small">
+            <span v-if="v.references.length" class="muted">{{ v.references.length }} 段参考：{{ coveredStyles(v).map((k) => STYLE_LABELS[k]).join('、') }}</span>
+            <span v-else class="badge warning plain">还没有参考录音</span>
+            <span v-if="!isOpen(v)" class="faint consent">{{ v.consent_note || '未填写授权说明' }}</span>
+          </span>
+        </component>
+        <AudioPlayer v-if="!isOpen(v) && defaultRef(v)" compact class="quick" :src="api.voices.refAudioUrl(v.id, defaultRef(v)!.id)" :duration="defaultRef(v)!.duration" title="试听默认参考录音" />
+      </div>
+
+      <div v-if="isOpen(v)" class="stack detail">
       <div class="row">
-        <input class="vname" :value="v.name" aria-label="音色名称" @change="saveVoice(v, 'name', ($event.target as HTMLInputElement).value)" />
-        <div class="spacer" />
+        <label class="field grow">名称
+          <input :value="v.name" aria-label="音色名称" @change="saveVoice(v, 'name', ($event.target as HTMLInputElement).value)" />
+        </label>
         <button class="btn small danger" @click="removeVoice(v)">删除音色</button>
       </div>
       <label class="field">授权说明
@@ -199,7 +249,9 @@ onMounted(load)
           {{ uploadState(v.id).busy ? '上传中…' : '上传参考录音' }}
         </button>
       </div>
+      </div>
     </div>
+    </template>
   </div>
 </template>
 
@@ -207,10 +259,21 @@ onMounted(load)
 .new { padding: 16px 20px; align-items: flex-end; gap: 12px; }
 .name-field { min-width: 180px; }
 .consent-field { flex: 1; min-width: 220px; }
-.voice { padding: 20px 24px; }
-.vname { font-family: var(--font-serif); font-size: 20px; border-color: transparent; background: transparent; padding-left: 0; }
-.vname:hover { border-color: var(--border); padding-left: 10px; }
-.vname:focus { padding-left: 10px; }
+.voice { padding: 14px 24px; }
+.voice.open { padding-bottom: 20px; }
+.list-head { align-items: center; }
+.search { width: 220px; padding: 5px 10px; }
+.summary { display: flex; align-items: center; gap: 14px; min-height: 40px; }
+.summary-main { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 2px; background: none; border: none; padding: 0; text-align: left; color: var(--text); font: inherit; }
+.summary-main.clickable { cursor: pointer; }
+.line1 { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.line2 { display: flex; gap: 12px; min-width: 0; padding-left: 18px; white-space: nowrap; }
+.caret { width: 12px; color: var(--faint); }
+.sname { font-family: var(--font-serif); font-size: 19px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.consent { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.quick { flex: 0 0 auto; }
+.detail { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
+.grow { flex: 1; }
 
 .refs { border-top: 1px solid var(--border); }
 .ref-head, .ref-row {
@@ -235,7 +298,11 @@ onMounted(load)
 .upload-text { flex: 1; min-width: 200px; }
 
 @media (max-width: 860px) {
-  .voice { padding: 16px; }
+  .voice { padding: 12px 16px; }
+  .summary { flex-wrap: wrap; gap: 8px 12px; }
+  .summary-main { flex-basis: 100%; }
+  .consent { display: none; }
+  .line2 { padding-left: 0; }
   .ref-head { display: none; }
   .ref-row {
     grid-template-columns: 1fr auto;

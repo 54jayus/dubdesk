@@ -218,7 +218,8 @@ const fmtTime = (s: string) => new Date(s).toLocaleTimeString('zh-CN', { hour12:
       <button v-else class="btn small link" :disabled="locked" @click="patch({ qc_ack: false })">撤销确认</button>
     </div>
 
-    <div class="row small prons">
+    <!-- 没有读音标注时整行不占地方，「+ 标注读音」放到下方按钮里 -->
+    <div v-if="segment.pronunciations.length || addingPron" class="row small prons">
       <span class="muted">读音：</span>
       <span v-for="p in segment.pronunciations" :key="p.word" class="chip">
         {{ p.word }} <span class="muted">{{ pinyinMarks(p.pinyin) }}</span>
@@ -249,6 +250,7 @@ const fmtTime = (s: string) => new Date(s).toLocaleTimeString('zh-CN', { hour12:
       <span v-else class="muted small">尚未生成</span>
       <div class="spacer" />
       <div class="row seg-actions">
+        <button v-if="!locked && !addingPron && !segment.pronunciations.length" class="btn small link" @click="addingPron = true">+ 标注读音</button>
         <button v-if="canMarkListened" class="btn small" :disabled="locked" title="听过了，读得没问题：从「需要试听」里去掉" @click="markListened(true)">✓ 听过了</button>
         <button v-else-if="listened" class="btn small link" :disabled="locked" @click="markListened(false)">撤销已听</button>
         <button class="btn small" :class="{ primary: segment.audio_stale }" :disabled="locked" @click="emit('regenerate', segment)">{{ segment.current_audio_id ? '重新生成' : '生成' }}</button>

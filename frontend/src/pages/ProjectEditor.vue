@@ -55,7 +55,42 @@ const visibleSegments = computed(() =>
 // 按页显示：原文里【第 N 页】这类标记切出的页（与交付包一致），在每页第一段前插分隔条
 const sections = computed(() => project.value?.sections ?? [])
 const pageOf = computed(() => sectionOfSegment(sections.value))
-const pageRows = computed(() => buildPageRows(visibleSegments.value, sections.value, segments.value, needsListening))
+// 片段多时按页收起：收起的页只留标题行；工具栏有页码条，点了跳到那一页
+const collapsedPages = ref(new Set<number>())
+const pageRows = computed(() =>
+  buildPageRows(visibleSegments.value, sections.value, segments.value, needsListening).filter(
+    (r) => r.kind === 'page' || !collapsedPages.value.has(pageOf.value.get(r.segment.id)?.index ?? -1),
+  ),
+)
+const visiblePages = computed(() => pageRows.value.filter((r) => r.kind === 'page'))
+const allCollapsed = computed(() => sections.value.length > 0 && sections.value.every((s) => collapsedPages.value.has(s.index)))
+
+function togglePage(index: number) {
+  const next = new Set(collapsedPages.value)
+  if (next.has(index)) next.delete(index)
+  else next.add(index)
+  collapsedPages.value = next
+}
+
+function toggleAllPages() {
+  collapsedPages.value = allCollapsed.value ? new Set() : new Set(sections.value.map((s) => s.index))
+}
+
+async function jumpToPage(index: number) {
+  if (collapsedPages.value.has(index)) togglePage(index)
+  await nextTick()
+  document.getElementById(`page-${index}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+
+/** 播放某段：所在页收起时先展开 */
+async function playSegment(seg: Segment) {
+  const page = pageOf.value.get(seg.id)?.index
+  if (page != null && collapsedPages.value.has(page)) {
+    togglePage(page)
+    await nextTick()
+  }
+  cardRefs.get(seg.id)?.playAudio()
+}
 const qcSummary = computed(() => {
   const count = (state: string) => segments.value.filter((s) => s.qc_state === state).length
   const parts = [
@@ -328,7 +363,7 @@ function playPage(sec: PageSection) {
   const first = visibleSegments.value.find((s) => s.current_audio_id && pageOf.value.get(s.id)?.index === sec.index)
   if (!first) return
   pageScope.value = sec.index
-  cardRefs.get(first.id)?.playAudio()
+  void playSegment(first)
 }
 
 function onSegmentEnded(seg: Segment) {
@@ -346,7 +381,7 @@ function onSegmentEnded(seg: Segment) {
   }
   if (!next) return
   if (here && there && here.index !== there.index) toast(`进入${there.label}`)
-  cardRefs.get(next.id)?.playAudio()
+  void playSegment(next)
 }
 
 async function saveTitle() {
@@ -533,14 +568,36 @@ onBeforeUnmount(() => {
             <input v-model="autoAdvance" type="checkbox" /> 自动连播下一段
           </label>
         </div>
+        <nav v-if="visiblePages.length > 1" class="row page-nav" aria-label="跳到页">
+          <button
+            v-for="r in visiblePages"
+            :key="r.key"
+            type="button"
+            class="page-chip"
+            :class="{ listen: r.kind === 'page' && r.listen }"
+            :title="r.kind === 'page' ? `${r.section.label}：${r.total} 段${r.listen ? `，${r.listen} 段需试听` : ''}` : ''"
+            @click="r.kind === 'page' && jumpToPage(r.section.index)"
+          >{{ r.kind === 'page' ? r.section.label.replace(/^第\s*(\S+)\s*页$/, '$1') : '' }}</button>
+          <span class="spacer" />
+          <button type="button" class="btn small link" @click="toggleAllPages">{{ allCollapsed ? '全部展开' : '全部收起' }}</button>
+        </nav>
         <div v-if="originalDirty && sections.length" class="faint small">原文有未保存的修改，分页仍按已保存的原文显示。</div>
         <div v-if="job && (jobActive || job.failed)" class="progress"><div :style="{ width: progress + '%' }" /></div>
         <div v-if="job && job.failed" class="error small">{{ job.failed }} 段生成失败：{{ job.error }}</div>
       </section>
 
       <template v-for="row in pageRows" :key="row.key">
-        <div v-if="row.kind === 'page'" class="page-head">
-          <h3>{{ row.section.label }}</h3>
+        <div v-if="row.kind === 'page'" :id="`page-${row.section.index}`" class="page-head">
+          <button
+            type="button"
+            class="page-toggle"
+            :aria-expanded="!collapsedPages.has(row.section.index)"
+            :title="collapsedPages.has(row.section.index) ? '展开这一页' : '收起这一页'"
+            @click="togglePage(row.section.index)"
+          >
+            <span class="caret" aria-hidden="true">{{ collapsedPages.has(row.section.index) ? '▸' : '▾' }}</span>
+            <h3>{{ row.section.label }}</h3>
+          </button>
           <span class="muted small">{{ row.total }} 段</span>
           <span v-if="row.listen" class="badge warning plain">{{ row.listen }} 段需试听</span>
           <span class="spacer" />
@@ -591,6 +648,13 @@ onBeforeUnmount(() => {
 .filters { gap: 16px; }
 .stale { color: var(--warn); }
 .page-head { display: flex; align-items: baseline; gap: 10px; margin: 18px 0 -4px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+.page-toggle { display: inline-flex; align-items: baseline; gap: 6px; background: none; border: none; padding: 0; color: var(--text); cursor: pointer; font: inherit; }
+.page-toggle .caret { color: var(--faint); width: 12px; }
+.page-head { scroll-margin-top: 170px; }
+.page-nav { gap: 4px; flex-wrap: wrap; align-items: center; }
+.page-chip { min-width: 28px; height: 24px; padding: 0 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--muted); font-size: 12.5px; cursor: pointer; }
+.page-chip:hover { border-color: var(--border-strong); color: var(--text); }
+.page-chip.listen { border-color: var(--warn); color: var(--warn); background: var(--warn-soft); }
 .page-head h3 { margin: 0; font-family: var(--font-serif); font-size: 18px; font-weight: 600; }
 .undo b { font-weight: 600; margin: 0 2px; }
 @media (max-width: 860px) {

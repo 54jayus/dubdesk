@@ -80,6 +80,8 @@
 }
 
 * { box-sizing: border-box; }
+/* 始终给滚动条留位：内容短的页面（或设置页某个标签）没有滚动条时，页面不会左右跳动 */
+html { scrollbar-gutter: stable; }
 body { margin: 0; min-height: 100vh; }
 ::selection { background: var(--accent-soft); }
 a { color: var(--accent); text-decoration: none; }
