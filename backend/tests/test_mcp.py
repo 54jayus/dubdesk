@@ -74,11 +74,21 @@ def test_preprocess_flow(client):
     last = client.get("/api/v1/settings/mcp").json()["recent_calls"][0]
     assert last["tool"] == "set_segments" and not last["ok"]
 
-    # 读音标注的词不在这一段里：拒绝
-    err, msg = _call(client, "set_segments", project_id=pid, segments=[
+    # 读音标注有误：分段照常写入，只跳过那几条标注，交回单独修正（不必重发全部分段）
+    err, out = _call(client, "set_segments", project_id=pid, segments=[
         {"text": "同学们好。", "pronunciations": [{"word": "重根", "pinyin": "chong2 gen1"}]},
-        {"text": "方程x²-2x+1=0有两个相等的实根。这就是重根。"}])
-    assert err and "不在这一段原文里" in msg
+        {"text": "方程x²-2x+1=0有两个相等的实根。这就是重根。", "pronunciations": [
+            {"word": "重根", "pinyin": "chong2"}, {"word": "实根", "pinyin": "shi2 gen1"}]}])
+    assert not err and out["segment_count"] == 2
+    skipped = out["skipped_pronunciations"]
+    assert [x["index"] for x in skipped] == [0, 1]
+    assert "不在这一段原文里" in skipped[0]["problem"] and "重根" in skipped[1]["problem"]
+    seg = client.get(f"/api/v1/projects/{pid}").json()["segments"][1]
+    assert seg["id"] == skipped[1]["segment_id"]
+    assert {"word": "实根", "pinyin": "shi2 gen1"} in seg["pronunciations"]
+    assert all(p["pinyin"] != "chong2" for p in seg["pronunciations"])
+    err, msg = _call(client, "update_segment", segment_id=seg["id"], pronunciations=[{"word": "重根", "pinyin": "chong2"}])
+    assert err and "重根" in msg  # 单独修改时仍然直接报错
 
     err, out = _call(client, "set_segments", project_id=pid, segments=[
         {"text": "同学们好。", "style": "explanation", "pause_after_ms": 600},
@@ -90,11 +100,11 @@ def test_preprocess_flow(client):
     assert p["segments"][1]["text"] == "方程x的平方减二x加一等于零有两个相等的实根。"
     assert p["segments"][1]["warnings"][0] == "AI 提示：注意平方读法"
     assert p["segments"][2]["pronunciations"] == [{"word": "重根", "pinyin": "chong2 gen1"}]
-    assert [x["source"] for x in p["snapshots"]] == ["ai"]
+    assert [x["source"] for x in p["snapshots"]] == ["ai", "ai"]  # 每次写回前都存快照
 
-    # 撤销：恢复为规则分段
+    # 撤销：恢复为上一次写回前的分段（第一次写回的两段）
     restored = client.post(f"/api/v1/projects/{pid}/segments/restore").json()
-    assert len(restored["segments"]) == created["segment_count"]
+    assert len(restored["segments"]) == 2
 
 
 def test_set_segments_may_omit_slide_headings(client):
@@ -133,6 +143,12 @@ def test_tool_errors_are_readable(client):
     assert err and "音色" in msg
     err, out = _call(client, "preview_reading", text="电阻 R1 两端电压为 5 V")
     assert not err and out["text"] == "电阻 R一两端电压为五伏"
+    # 全文一次预览：每条提示带上下文，便于定位
+    long_text = "同学们好。" * 500 + "今天我们学习交流调压电路"
+    err, out = _call(client, "preview_reading", text=long_text, subject="electrical")
+    assert not err
+    [hint] = [h for h in out["hints"] if h["text"] == "调"]
+    assert hint["context"].endswith("学习交流调压电路") and hint["locks"]
     err, msg = _call(client, "dictionary_add", word="曲率", pinyin="qu1", note="教材")
     assert err and "音节数" in msg
     err, out = _call(client, "dictionary_add", word="曲率", pinyin="qu1 lv4", note="《高等数学》")

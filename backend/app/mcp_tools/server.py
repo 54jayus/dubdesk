@@ -144,25 +144,39 @@ class SegmentInput(BaseModel):
     )
 
 
+def _pronunciation_error(p: Pronunciation, source: str) -> str | None:
+    if p.word not in source:
+        return f"读音标注的词「{p.word}」不在这一段原文里：{source[:40]}"
+    err = validate_pinyin(p.word, p.pinyin)
+    return f"「{p.word}」{err}" if err else None
+
+
 def _check_pronunciations(prons: list[Pronunciation], source: str) -> list[dict[str, str]]:
     out = []
     for p in prons:
-        if p.word not in source:
-            raise ToolError(f"读音标注的词「{p.word}」不在这一段原文里：{source[:40]}")
-        err = validate_pinyin(p.word, p.pinyin)
-        if err:
-            raise ToolError(f"「{p.word}」{err}")
+        if err := _pronunciation_error(p, source):
+            raise ToolError(err)
         out.append({"word": p.word, "pinyin": normalize_pinyin(p.pinyin)})
     return out
 
 
-def _drafts(session: Any, project: Project, segments: list[SegmentInput]) -> list[SegmentDraft]:
+def _drafts(
+    session: Any, project: Project, segments: list[SegmentInput]
+) -> tuple[list[SegmentDraft], list[tuple[int, str]]]:
+    """返回 (片段, 未采用的读音标注)。读音标注有误不拒绝整批写入：只跳过那一条，交回给 AI 单独修正，
+    避免为一条标注重发全部分段（试用中整篇重发一次要两三分钟）。"""
     dictionary = load_dictionary(session)
     drafts = []
-    for seg in segments:
+    skipped: list[tuple[int, str]] = []
+    for i, seg in enumerate(segments):
         source = seg.text.strip()
         synth, prons, warns = finalize(source, dictionary, project.subject)
-        mine = _check_pronunciations(seg.pronunciations, source)
+        mine = []
+        for p in seg.pronunciations:
+            if err := _pronunciation_error(p, source):
+                skipped.append((i, err))
+            else:
+                mine.append({"word": p.word, "pinyin": normalize_pinyin(p.pinyin)})
         words = {p["word"] for p in mine}
         merged = [*mine, *[p for p in prons if p["word"] not in words]]
         drafts.append(SegmentDraft(
@@ -171,7 +185,7 @@ def _drafts(session: Any, project: Project, segments: list[SegmentInput]) -> lis
             pronunciations=[Pronunciation(**p) for p in merged],
             warnings=[f"AI 提示：{n}" for n in seg.notes] + warns,
         ))
-    return drafts
+    return drafts, skipped
 
 
 # ---- 工具 -----------------------------------------------------------------
@@ -260,19 +274,24 @@ def _register_tools(srv: MCPServer) -> None:
                     f"该文稿已有 {generated} 段生成了音频，替换分段会删除这些音频（相同文本再次生成时不会重复推理的缓存也会清除）。"
                     "请先征得用户同意，再带 discard_audio=true 重试；替换前的分段会保留快照，用户可在网页上撤销。"
                 )
-            drafts = _drafts(s, p, segments)
+            drafts, skipped = _drafts(s, p, segments)
             if mode and mode != p.mode:
                 p.mode = mode
             if not p.original_text:
                 p.original_text = "\n".join(texts)
             projects_api.replace_project_segments(s, p, drafts, "ai")
             warnings = [w for d in drafts for w in d.warnings if not w.startswith("AI 提示")]
-            return {
+            out: dict[str, Any] = {
                 "ok": True, "segment_count": len(drafts),
                 "pronunciations": sum(len(d.pronunciations) for d in drafts),
                 "warnings": warnings[:20], "web_path": f"/projects/{p.id}",
                 "undo": "用户可在网页文稿页点「撤销」恢复替换前的分段",
             }
+            if skipped:
+                ids = [seg.id for seg in sorted(p.segments, key=lambda x: x.idx)]
+                out["skipped_pronunciations"] = [{"segment_id": ids[i], "index": i, "problem": err} for i, err in skipped]
+                out["next"] = "分段已写入；这几条读音标注未采用。需要的话用 update_segment 单独修正，不要重发全部分段"
+            return out
 
     @srv.tool(title="修改片段", annotations=rw)
     @_logged
@@ -308,15 +327,17 @@ def _register_tools(srv: MCPServer) -> None:
     @srv.tool(title="预览读法", annotations=ro)
     @_logged
     def preview_reading(
-        text: Annotated[str, Field(min_length=1, max_length=2000)],
+        text: Annotated[str, Field(min_length=1, max_length=50000, description="可以一次传入全文")],
         subject: Subject = "general",
     ) -> dict[str, Any]:
-        """查看一段文字实际会怎么读：规范化后的朗读文本、会应用的读音标注、需要留意的提示（多音字、字母串）。"""
+        """查看文字实际会怎么读：规范化后的朗读文本、会应用的读音标注、需要留意的提示（多音字、字母串）。
+        建议分段前对全文调用一次：hints 只出现在模型可能读错的位置，context 是提示所在的上下文。"""
         with session_scope() as s:
             synth, prons, warns = finalize(text, load_dictionary(s), subject)
-        return {"text": synth, "pronunciations": prons, "warnings": warns,
-                "hints": [{"kind": h["kind"], "text": h["text"], "note": h["note"], **({"locks": h["locks"]} if h.get("locks") else {})}
-                          for h in risk_hints(synth, prons)]}
+        hints = [{"kind": h["kind"], "text": h["text"], "context": synth[max(0, h["start"] - 10):h["end"] + 10].replace("\n", " "),
+                  "note": h["note"], **({"locks": h["locks"]} if h.get("locks") else {})}
+                 for h in risk_hints(synth, prons)]
+        return {"text": synth, "pronunciations": prons, "warnings": warns, "hints": hints}
 
     @srv.tool(title="列出音色", annotations=ro)
     @_logged

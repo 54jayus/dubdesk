@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 INSTRUCTIONS = """你正在操作 DubDesk（本地部署的 AI 配音工作台）：文稿 → 分段预处理（断句、语气、语速、停顿、读音）→ 用克隆音色合成 → 自动质检 → 人工试听与导出。
-推荐流程：list_projects / get_project 了解现状 → 按 get_guide(topic="preprocess") 的规则分段 → set_segments 写回 → 用户在网页上检查，或用 generate 生成。
+推荐流程：list_projects / get_project 了解现状 → 按 get_guide(topic="preprocess") 的规则分段 → 对全文调用一次 preview_reading → set_segments 一次写回 → 用户在网页上检查，或用 generate 生成。
 第一次处理文稿前先调用 get_guide(topic="preprocess")。不确定某段怎么读时，用 preview_reading 查看系统实际会送给模型朗读的文本。
 会删除已生成音频的操作，必须先征得用户同意再带确认参数重试；用户拒绝后不要重复发起。"""
 
@@ -27,8 +27,16 @@ style：explanation（讲解）/ question（提问）/ emphasis（强调）/ exa
 speed：0.85–1.15，默认 1.0；强调、总结可略慢。
 pause_after_ms：逗号级 250–350，句号级 500–700，问句 700，段落结束 900，重点之前 800。
 notes：提醒人工校对的事项（读音拿不准、公式有歧义），没有就留空。
-pronunciations：只给真正拿不准、模型可能读错的多音字，格式 {"word": "重根", "pinyin": "chong2 gen1"}（带声调数字，音节数与汉字数一致）。
-不要给常用词标注：标注会让被标的字失去汉字上下文、锁定声调（「一」「不」不再变调），反而更不自然。""",
+
+读音（pronunciations）：
+- 分段前先对全文调用一次 preview_reading（可传全文），不要逐句查：hints 只出现在模型可能读错的位置，带 context 和可直接使用的 locks。
+- 只锁 hints 指出的位置：按上下文能确定读音的，就从它给的 locks 里选对应的一条锁定（提示通常只有几处，这几处要锁）；
+  确定不了的写进 notes。没有提示的词不要标注，同一个字在全文反复出现（如每个「调」）也不要逐处锁定：
+  标注会让被标的字失去汉字上下文、锁定声调（「一」「不」不再变调），反而更不自然。
+- 格式 {"word": "重根", "pinyin": "chong2 gen1"}：带声调数字，轻声写 5（的 → de5），音节数与汉字数一致。
+- 不要凭印象断言读音。认为提示或系统读法不对时，写进 notes 并给出依据（《现代汉语词典》、教材、行业标准）；
+  说不出依据就只写「读音待人工确认」，不要锁定。
+- set_segments 里有误的读音标注不会拒绝整批写入，只跳过并在 skipped_pronunciations 里列出；需要时用 update_segment 单独修正，不要重发全部分段。""",
     "pronunciation": """# 读音
 - 多音字默认由 TTS 模型按上下文判断，常见词基本正确。
 - 片段级标注（set_segments / update_segment 的 pronunciations）：只影响这一段。
