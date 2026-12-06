@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import shutil
 import tempfile
 import zipfile
@@ -231,6 +232,9 @@ def restore_segments(project_id: int, session: Session = Depends(get_session)) -
 
 
 # ---- 片段 -----------------------------------------------------------------
+_UNHINTED_WARNING_RE = re.compile(r"^试听：AI 锁定了系统没有提示的读音「([^」]+)」")
+
+
 @router.patch("/segments/{segment_id}", response_model=SegmentOut)
 def update_segment(segment_id: int, body: SegmentPatch, session: Session = Depends(get_session)) -> SegmentOut:
     seg = _get_segment(session, segment_id)
@@ -239,6 +243,10 @@ def update_segment(segment_id: int, body: SegmentPatch, session: Session = Depen
         data["pronunciations"] = [dict(p) for p in data["pronunciations"]]
     for k, v in data.items():
         setattr(seg, k, v)
+    if "pronunciations" in data and not body.renormalize:
+        # 锁定去掉了，对应的「试听：AI 锁定了…「词」…」提醒也一起去掉，否则片段一直算待听
+        words = {p["word"] for p in seg.pronunciations}
+        seg.warnings = [w for w in seg.warnings if not ((m := _UNHINTED_WARNING_RE.match(w)) and m.group(1) not in words)]
     if body.renormalize and body.text is not None:
         seg.source_text = body.text
         text, prons, warns = finalize(body.text, load_dictionary(session), seg.project.subject)

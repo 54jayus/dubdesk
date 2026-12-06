@@ -171,4 +171,7 @@ def test_set_segments_flags_unhinted_locks(client):
     assert out["segments"][1]["pronunciations"] == [{"word": "调压", "pinyin": "tiao2 ya1"}]
     seg = client.get(f"/api/v1/projects/{created['id']}").json()["segments"][0]
     assert any(w.startswith("试听：") and "曲线" in w for w in seg["warnings"])
+    # 网页上去掉这个锁定后，对应的试听提醒也去掉
+    seg = client.patch(f"/api/v1/segments/{seg['id']}", json={"pronunciations": []}).json()
+    assert not any(w.startswith("试听：") for w in seg["warnings"])
     assert not any(w.startswith("试听：") for w in out["warnings"])
