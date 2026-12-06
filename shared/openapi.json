@@ -733,7 +733,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/ProjectSummary"
+                    "$ref": "#/components/schemas/ProjectListItem"
                   },
                   "type": "array",
                   "title": "Response List Projects Api V1 Projects Get"
@@ -3800,6 +3800,103 @@
         ],
         "title": "ProjectIn"
       },
+      "ProjectListItem": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "mode": {
+            "type": "string",
+            "title": "Mode"
+          },
+          "voice_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voice Id"
+          },
+          "engine_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Engine Id"
+          },
+          "subject": {
+            "type": "string",
+            "title": "Subject",
+            "default": "general"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          },
+          "segment_count": {
+            "type": "integer",
+            "title": "Segment Count",
+            "default": 0
+          },
+          "done_count": {
+            "type": "integer",
+            "title": "Done Count",
+            "default": 0
+          },
+          "exported_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exported At"
+          },
+          "stale_count": {
+            "type": "integer",
+            "title": "Stale Count",
+            "default": 0
+          },
+          "listen_count": {
+            "type": "integer",
+            "title": "Listen Count",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "mode",
+          "voice_id",
+          "engine_id",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ProjectListItem",
+        "description": "文稿列表的一行：多带几个进度数，用来按状态筛选。"
+      },
       "ProjectOut": {
         "properties": {
           "id": {
@@ -3861,6 +3958,18 @@
             "title": "Done Count",
             "default": 0
           },
+          "exported_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exported At"
+          },
           "original_text": {
             "type": "string",
             "title": "Original Text"
@@ -3881,6 +3990,9 @@
             },
             "type": "array",
             "title": "Sections"
+          },
+          "source_check": {
+            "$ref": "#/components/schemas/SourceCheck"
           },
           "segments": {
             "items": {
@@ -4013,80 +4125,6 @@
         ],
         "title": "ProjectSection",
         "description": "原文里独占一行的 【…】 结构标记（如【第 3 页】）切出的一节，与交付包 manifest 的 sections 一致。"
-      },
-      "ProjectSummary": {
-        "properties": {
-          "id": {
-            "type": "integer",
-            "title": "Id"
-          },
-          "title": {
-            "type": "string",
-            "title": "Title"
-          },
-          "mode": {
-            "type": "string",
-            "title": "Mode"
-          },
-          "voice_id": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Voice Id"
-          },
-          "engine_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Engine Id"
-          },
-          "subject": {
-            "type": "string",
-            "title": "Subject",
-            "default": "general"
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Created At"
-          },
-          "updated_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Updated At"
-          },
-          "segment_count": {
-            "type": "integer",
-            "title": "Segment Count",
-            "default": 0
-          },
-          "done_count": {
-            "type": "integer",
-            "title": "Done Count",
-            "default": 0
-          }
-        },
-        "type": "object",
-        "required": [
-          "id",
-          "title",
-          "mode",
-          "voice_id",
-          "engine_id",
-          "created_at",
-          "updated_at"
-        ],
-        "title": "ProjectSummary"
       },
       "Pronunciation": {
         "properties": {
@@ -4617,6 +4655,36 @@
           "segment_count"
         ],
         "title": "SnapshotInfo"
+      },
+      "SourceCheck": {
+        "properties": {
+          "pages": {
+            "type": "integer",
+            "title": "Pages",
+            "default": 0
+          },
+          "coverage": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coverage"
+          },
+          "inline_markers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Inline Markers"
+          }
+        },
+        "type": "object",
+        "title": "SourceCheck",
+        "description": "原文和片段对不对得上。"
       },
       "SystemStatus": {
         "properties": {

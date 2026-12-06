@@ -1,6 +1,6 @@
 import { createApp } from 'vue'
 import App from './App.vue'
-import { resetAuthCheck, router } from './router'
+import { prefetchPages, resetAuthCheck, router } from './router'
 import { setUnauthorizedHandler } from './api/client'
 import './styles/main.css'
 
@@ -12,3 +12,4 @@ setUnauthorizedHandler(() => {
 })
 
 createApp(App).use(router).mount('#app')
+prefetchPages()

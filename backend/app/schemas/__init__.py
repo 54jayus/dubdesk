@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 Style = Literal["explanation", "question", "emphasis", "example", "reasoning", "summary"]
 Mode = Literal["conservative", "natural"]
@@ -243,6 +243,14 @@ class SegmentAudioOut(ORM):
     synth_seconds: float = 0.0
     created_at: datetime
 
+    @field_validator("applied", "warnings", "qc", mode="before")
+    @classmethod
+    def _null_as_empty(cls, v: Any, info: Any) -> Any:
+        # 早期版本的数据库里这些列是后来加的，旧记录是 NULL
+        if v is None:
+            return [] if info.field_name == "warnings" else {}
+        return v
+
 
 QCState = Literal["pass", "retried", "review", "confirmed", "unchecked"]
 
@@ -330,6 +338,22 @@ class ProjectSummary(ORM):
     updated_at: datetime
     segment_count: int = 0
     done_count: int = 0
+    exported_at: datetime | None = None
+
+
+class ProjectListItem(ProjectSummary):
+    """文稿列表的一行：多带几个进度数，用来按状态筛选。"""
+
+    stale_count: int = 0  # 改过、待重新生成
+    listen_count: int = 0  # 需要试听（与网页「只看需要试听的」一致）
+
+
+class SourceCheck(BaseModel):
+    """原文和片段对不对得上。"""
+
+    pages: int = 0  # 原文里独占一行的【第 N 页】标记数
+    coverage: float | None = None  # 原文正文被片段覆盖的比例（0–1）；没有片段时为空
+    inline_markers: list[str] = Field(default_factory=list)  # 没有独占一行、不会被当作分页的标记
 
 
 class SnapshotInfo(BaseModel):
@@ -351,6 +375,7 @@ class ProjectOut(ProjectSummary):
     snapshots: list[SnapshotInfo] = Field(default_factory=list)
     qc_summary: QCSummary = Field(default_factory=QCSummary)
     sections: list[ProjectSection] = Field(default_factory=list)
+    source_check: SourceCheck = Field(default_factory=SourceCheck)
     segments: list[SegmentOut]
 
 

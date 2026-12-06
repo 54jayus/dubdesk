@@ -14,7 +14,7 @@ export type VoiceIn = S['VoiceIn']
 export type VoicePatch = S['VoicePatch']
 export type SegmentDraft = S['SegmentDraft']
 export type PreprocessOut = S['PreprocessOut']
-export type ProjectSummary = S['ProjectSummary']
+export type ProjectListItem = S['ProjectListItem']
 export type Project = S['ProjectOut']
 export type ProjectIn = S['ProjectIn']
 export type ProjectPatch = S['ProjectPatch']
@@ -181,7 +181,7 @@ export const api = {
   },
 
   projects: {
-    list: () => req<ProjectSummary[]>('GET', '/projects'),
+    list: () => req<ProjectListItem[]>('GET', '/projects'),
     get: (id: number) => req<Project>('GET', `/projects/${id}`),
     create: (body: ProjectIn) => req<Project>('POST', '/projects', body),
     update: (id: number, body: ProjectPatch) => req<Project>('PATCH', `/projects/${id}`, body),

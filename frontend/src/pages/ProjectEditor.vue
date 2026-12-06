@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
+import MenuButton from '../components/MenuButton.vue'
 import SegmentCard from '../components/SegmentCard.vue'
 import { api, errorMessage, needsGeneration, needsListening, STATUS_LABELS, type Engine, type ExportFormat, type Job, type Mode, type Project, type Subject, type Segment, type Voice } from '../api/client'
 import { usePolling } from '../composables'
@@ -24,6 +25,21 @@ const useLlm = ref(true)
 const showSource = ref(false)
 const savingSource = ref(false)
 const preprocessing = ref(false)
+const preprocessStarted = ref(0)
+const now = ref(Date.now())
+let tick: ReturnType<typeof setInterval> | undefined
+watch(preprocessing, (on) => {
+  clearInterval(tick)
+  if (on) {
+    preprocessStarted.value = now.value = Date.now()
+    tick = setInterval(() => (now.value = Date.now()), 1000)
+  }
+})
+onBeforeUnmount(() => clearInterval(tick))
+const preprocessElapsed = computed(() => {
+  const s = Math.max(0, Math.round((now.value - preprocessStarted.value) / 1000))
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+})
 const restoring = ref(false)
 const exporting = ref('')
 const autoAdvance = ref(false)
@@ -157,6 +173,20 @@ async function restore() {
     restoring.value = false
   }
 }
+
+// ---- 原文和片段对不对得上 ----
+// 写在句子里的页码标记不会分页，还会被读出来；边输入边提醒（与后端 sections.py 一致）
+const INLINE_MARKER = /【\s*第\s*[0-9一二三四五六七八九十百]+\s*页\s*】/g
+const MARKER_LINE = /^\s*【[^】\n]*】\s*$/
+const inlineMarkers = computed(() =>
+  originalText.value.split(/\r?\n/).filter((l) => !MARKER_LINE.test(l)).flatMap((l) => l.match(INLINE_MARKER) ?? []),
+)
+const sourceCheck = computed(() => project.value?.source_check ?? null)
+/** 片段只覆盖了原文的一小部分：多半是原文改过还没重新预处理 */
+const lowCoverage = computed(() => {
+  const c = sourceCheck.value?.coverage
+  return c != null && c < 0.85 && project.value?.mode === 'conservative' ? Math.round(c * 100) : null
+})
 
 function fail(e: unknown) {
   error.value = errorMessage(e)
@@ -545,12 +575,21 @@ onBeforeUnmount(() => {
         <div class="row">
           <h2>原文</h2>
           <span v-if="originalDirty" class="badge warning plain">未保存</span>
-          <span v-else-if="segments.length && !showSource" class="muted small">{{ project.original_text.length }} 字</span>
+          <span v-else-if="segments.length && !showSource" class="muted small" :title="sourceCheck?.coverage != null ? `片段覆盖了原文正文的 ${Math.round(sourceCheck.coverage * 100)}%（忽略标点）` : ''">
+            {{ project.original_text.length }} 字<template v-if="sourceCheck?.pages"> · {{ sourceCheck.pages }} 页</template> · 分为 {{ segments.length }} 段<template v-if="sourceCheck?.coverage != null && !lowCoverage"> · 与原文一致</template>
+          </span>
+          <span v-if="lowCoverage != null && !originalDirty" class="badge warning plain" title="保守模式下片段应与原文几乎一致；差得多通常是原文改过还没重新预处理">片段只对上原文的 {{ lowCoverage }}%</span>
           <div class="spacer" />
           <button v-if="segments.length" class="btn small ghost" @click="showSource = !showSource">{{ showSource ? '收起' : '展开' }}</button>
         </div>
         <template v-if="showSource">
-          <textarea v-model="originalText" rows="10" placeholder="粘贴需要配音的文稿……" />
+          <textarea v-model="originalText" rows="10" placeholder="粘贴需要配音的文稿……&#10;&#10;要按课件分页，就在每页开头单独写一行页码标记，例如：&#10;【第 1 页】&#10;同学们好……" />
+          <p class="tip small muted">
+            页码标记要<b>独占一行</b>，如「【第 3 页】」：不会被读出来，片段按页分组，交付包也按页给出时间。
+          </p>
+          <div v-if="inlineMarkers.length" class="warn small">
+            {{ inlineMarkers.join('、') }} 和正文写在同一行，不会被当作分页，还会被读出来。请把它单独放一行。
+          </div>
           <div class="row">
             <label class="check small" :class="{ faint: !llmReady }">
               <input v-model="useLlm" type="checkbox" :disabled="!llmReady" />
@@ -562,9 +601,13 @@ onBeforeUnmount(() => {
               {{ savingSource ? '保存中…' : '保存原文' }}
             </button>
             <button class="btn primary" :disabled="preprocessing || jobActive || !originalText.trim()" @click="runPreprocess">
-              {{ preprocessing ? '处理中…' : segments.length ? '重新预处理' : '智能预处理' }}
+              {{ preprocessing ? `处理中 ${preprocessElapsed}` : segments.length ? '重新预处理' : '智能预处理' }}
             </button>
           </div>
+          <p v-if="preprocessing" class="tip small muted" role="status">
+            {{ useLlm && llmReady ? '云端 LLM 正在断句、判断语气，通常 1–3 分钟，长文稿更久。' : '正在按规则断句，通常几秒钟。' }}
+            结果回来后会自动替换片段；处理期间请不要关闭或离开这个页面。
+          </p>
           <p class="tip small muted">
             也可以在 AI 对话里处理：配置好 <router-link :to="{ name: 'settings', query: { tab: 'ai' } }">AI 接入</router-link> 后，
             对 AI 说「用 DubDesk 处理文稿《{{ project.title }}》」，结果会自动出现在这里。
@@ -590,16 +633,22 @@ onBeforeUnmount(() => {
             @click="generateAll"
           >{{ generateLabel }}</button>
           <div class="export row">
-            <button class="btn" :disabled="!!exporting || doneCount < segments.length" :title="doneCount < segments.length ? '全部片段生成后才能导出' : ''" @click="exportAs('wav')">{{ exporting === 'wav' ? '导出中…' : '导出 WAV' }}</button>
-            <button class="btn" :disabled="!!exporting || doneCount < segments.length" @click="exportAs('mp3')">MP3</button>
             <button
               class="btn"
+              :class="{ primary: !toGenerate.length && doneCount === segments.length }"
               :disabled="!!exporting || doneCount < segments.length"
-              title="整篇音频、按页时间轴（manifest.json）、SRT 字幕和分段音频，供剪辑或其他程序使用"
+              :title="doneCount < segments.length ? '全部片段生成后才能导出' : '整篇音频、按页时间轴（manifest.json）、SRT 字幕和分段音频，供剪辑或其他程序使用'"
               @click="exportAs('package')"
-            >
-              {{ exporting === 'package' ? '打包中…' : '交付包' }}
-            </button>
+            >{{ exporting === 'package' ? '打包中…' : exporting ? '导出中…' : '导出交付包' }}</button>
+            <MenuButton
+              label="▾"
+              aria-label="导出其他格式"
+              :disabled="!!exporting || doneCount < segments.length"
+              :items="[
+                { label: '只导出整篇 WAV', run: () => exportAs('wav'), title: '一个音频文件，不含分页和字幕' },
+                { label: '只导出整篇 MP3', run: () => exportAs('mp3'), title: '体积小，适合发给别人试听' },
+              ]"
+            />
           </div>
         </div>
         <div v-if="doneCount" class="row filters">

@@ -19,6 +19,10 @@ const saving = ref(false)
 const showVersions = ref(false)
 const versions = ref<SegmentAudio[]>([])
 const addingPron = ref(false)
+const showSettings = ref(false)
+/** 文字保存后显示「已保存 · 撤销」几秒；撤销回到保存前的文字 */
+const savedText = ref<{ prev: string } | null>(null)
+let savedTimer: ReturnType<typeof setTimeout> | undefined
 const pronWord = ref('')
 const pronPinyin = ref('')
 /** 重新生成前的音频：版本列表里标为「上一版」，可以一键用回 */
@@ -82,6 +86,17 @@ async function markListened(ack: boolean) {
   if (ack) toast(`第 ${props.segment.idx + 1} 段已标为听过`, 'ok', { action: { label: '撤销', run: () => void patch({ qc_ack: false }) } })
 }
 
+/** 卡片左边框：一眼看出哪些段要处理 */
+const stateClass = computed(() => {
+  const s = props.segment
+  if (s.status === 'failed' || s.qc_state === 'review') return 'st-fail'
+  if (s.audio_stale) return 'st-stale'
+  if (needsListening(s)) return 'st-listen'
+  return ''
+})
+const SPEED_PRESETS = [0.9, 1, 1.1]
+const PAUSE_PRESETS = [300, 600, 1000]
+
 const allWarnings = computed(() => [...props.segment.warnings, ...(props.segment.current_audio?.warnings ?? [])])
 
 /** 保存修改。改动让音频变旧时（文字、读音、语气、语速），提示条上直接带「重新生成」 */
@@ -127,10 +142,24 @@ async function patchNumber(field: 'speed' | 'pause_after_ms', min: number, max: 
   if (!ok) input.value = String(fallback)
 }
 
-function saveText() {
+async function saveText() {
   const t = draft.value.trim()
-  if (!t || t === (props.segment.source_text || props.segment.text)) return
-  patch({ text: t, renormalize: true })
+  const prev = props.segment.source_text || props.segment.text
+  if (!t || t === prev) return
+  if (!(await patch({ text: t, renormalize: true }))) return
+  clearTimeout(savedTimer)
+  savedText.value = { prev }
+  savedTimer = setTimeout(() => (savedText.value = null), 6000)
+}
+
+async function undoText() {
+  const prev = savedText.value?.prev
+  savedText.value = null
+  if (prev != null && (await patch({ text: prev, renormalize: true }))) toast(`第 ${props.segment.idx + 1} 段已恢复修改前的文字`)
+}
+
+function setPreset(field: 'speed' | 'pause_after_ms', value: number) {
+  if (props.segment[field] !== value) void patch({ [field]: value })
 }
 
 function setStyle(e: Event) {
@@ -206,7 +235,7 @@ const fmtTime = (s: string) => new Date(s).toLocaleTimeString('zh-CN', { hour12:
 </script>
 
 <template>
-  <div ref="cardEl" class="seg card" :class="{ saving }">
+  <div ref="cardEl" class="seg card" :class="[stateClass, { saving }]">
     <div class="seg-head row">
       <span class="idx">{{ segment.idx + 1 }}</span>
       <span class="badge" :class="segment.status">{{ STATUS_LABELS[segment.status] ?? segment.status }}</span>
@@ -216,19 +245,37 @@ const fmtTime = (s: string) => new Date(s).toLocaleTimeString('zh-CN', { hour12:
       <select :value="segment.style" :disabled="locked" aria-label="语气" @change="setStyle">
         <option v-for="(label, key) in STYLE_LABELS" :key="key" :value="key">{{ label }}</option>
       </select>
-      <label class="inline">语速
-        <input type="number" step="0.05" min="0.5" max="2" :value="segment.speed" :disabled="locked"
-          @change="patchNumber('speed', 0.5, 2, $event)" />
-      </label>
-      <label class="inline">停顿
-        <input type="number" step="50" min="0" max="5000" :value="segment.pause_after_ms" :disabled="locked"
-          @change="patchNumber('pause_after_ms', 0, 5000, $event)" />ms
-      </label>
+      <button
+        type="button"
+        class="btn small ghost settings-toggle"
+        :class="{ custom: segment.speed !== 1 }"
+        :aria-expanded="showSettings"
+        title="语速、段后停顿、读音标注"
+        @click="showSettings = !showSettings"
+      >语速 {{ segment.speed }} · 停顿 {{ segment.pause_after_ms }}ms <span aria-hidden="true">{{ showSettings ? '▴' : '▾' }}</span></button>
       <div class="spacer" />
       <span v-if="segment.current_audio" class="muted small">{{ segment.current_audio.duration.toFixed(1) }} 秒</span>
     </div>
 
+    <div v-if="showSettings" class="settings row small">
+      <span class="muted">语速</span>
+      <button v-for="v in SPEED_PRESETS" :key="v" type="button" class="btn small preset" :class="{ on: segment.speed === v }" :disabled="locked" @click="setPreset('speed', v)">{{ v.toFixed(1) }}</button>
+      <input type="number" step="0.05" min="0.5" max="2" :value="segment.speed" :disabled="locked" aria-label="语速（0.5–2）" title="0.5–2"
+        @change="patchNumber('speed', 0.5, 2, $event)" />
+      <span class="sep" aria-hidden="true" />
+      <span class="muted">段后停顿</span>
+      <button v-for="v in PAUSE_PRESETS" :key="v" type="button" class="btn small preset" :class="{ on: segment.pause_after_ms === v }" :disabled="locked" @click="setPreset('pause_after_ms', v)">{{ v }}</button>
+      <input type="number" step="50" min="0" max="5000" :value="segment.pause_after_ms" :disabled="locked" aria-label="段后停顿毫秒（0–5000）" title="0–5000 毫秒"
+        @change="patchNumber('pause_after_ms', 0, 5000, $event)" /><span class="muted">ms</span>
+      <span class="sep" aria-hidden="true" />
+      <button v-if="!locked && !addingPron" type="button" class="btn small link" @click="addingPron = true">+ 标注读音</button>
+    </div>
+
     <textarea v-model="draft" rows="2" :disabled="locked" aria-label="片段文本" @blur="saveText" />
+    <div v-if="savedText" class="saved small" role="status">
+      已保存<template v-if="segment.audio_stale">，重新生成后生效</template> ·
+      <button type="button" class="btn small link" @click="undoText">撤销</button>
+    </div>
     <div v-if="showSpoken" class="spoken small">
       <span class="muted">朗读文本：</span><span v-for="(p, i) in pieces" :key="i" :class="p.cls" :title="p.title">{{ p.text }}</span>
     </div>
@@ -284,7 +331,6 @@ const fmtTime = (s: string) => new Date(s).toLocaleTimeString('zh-CN', { hour12:
       <span v-else class="muted small">尚未生成</span>
       <div class="spacer" />
       <div class="row seg-actions">
-        <button v-if="!locked && !addingPron && !segment.pronunciations.length" class="btn small link" @click="addingPron = true">+ 标注读音</button>
         <button v-if="canMarkListened" class="btn small" :disabled="locked" title="听过了，读得没问题：从「需要试听」里去掉" @click="markListened(true)">✓ 听过了</button>
         <button v-else-if="listened" class="btn small link" :disabled="locked" @click="markListened(false)">撤销已听</button>
         <button class="btn small" :class="{ primary: segment.audio_stale }" :disabled="locked" @click="emit('regenerate', segment)">{{ segment.current_audio_id ? '重新生成' : '生成' }}</button>
@@ -312,13 +358,23 @@ const fmtTime = (s: string) => new Date(s).toLocaleTimeString('zh-CN', { hour12:
 <style scoped>
 .seg { padding: 16px 20px; display: flex; flex-direction: column; gap: 10px; transition: opacity 0.2s, border-color 0.2s; }
 .seg:hover { border-color: var(--border-strong); }
+/* 左边框标状态：红 = 失败或待确认，黄 = 改过待重新生成，绿 = 需要试听 */
+.seg.st-fail { border-left: 3px solid var(--danger); }
+.seg.st-stale { border-left: 3px solid var(--warn); }
+.seg.st-listen { border-left: 3px solid var(--accent); }
+.settings-toggle { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.settings-toggle.custom { color: var(--text); font-weight: 500; }
+.settings { gap: 6px; padding: 8px 10px; background: var(--surface-2); border-radius: var(--radius-s); }
+.settings input { width: 72px; padding: 2px 6px; }
+.settings .sep { width: 1px; align-self: stretch; background: var(--border); margin: 0 6px; }
+.preset { min-width: 44px; font-variant-numeric: tabular-nums; }
+.preset.on { background: var(--ink); color: var(--ink-contrast); border-color: var(--ink); }
+.saved { color: var(--ok); margin-top: -4px; }
 .seg textarea { border-color: transparent; background: var(--surface-2); font-size: 15px; }
 .seg textarea:hover { border-color: var(--border); }
 .seg textarea:focus { background: var(--surface); }
 .seg.saving { opacity: 0.7; }
 .idx { font-family: var(--font-serif); font-size: 18px; min-width: 28px; color: var(--faint); }
-.inline { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: var(--muted); }
-.inline input { width: 72px; padding: 2px 6px; }
 select { padding: 2px 6px; }
 .spoken { padding: 2px 0; line-height: 1.9; font-size: 13.5px; }
 .prons { gap: 6px; }

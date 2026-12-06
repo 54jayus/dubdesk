@@ -11,7 +11,7 @@ from pathlib import Path
 import jsonschema
 
 from app.services.export import _cue_lines, _srt_time
-from app.services.text.sections import assign_sections
+from app.services.text.sections import assign_sections, source_check
 from tests.conftest import wait_job
 from tests.test_ops import _voice
 
@@ -34,6 +34,19 @@ def test_assign_sections():
     _s, owners = assign_sections(SCRIPT, ["同学们好。", "完全不同的一句话", "ICQ=β倍的IBQ。"])
     assert owners == [1, 1, 3]
     assert assign_sections("没有页码标记的文稿。", ["没有页码标记的文稿。"]) == ([], [None])
+
+
+def test_source_check():
+    segs = ("同学们好。今天学习静态分析。", "所谓静态，就是ui等于零的时候。", "IBQ约等于Vcc除以Rb。", "ICQ=β倍的IBQ。")
+    pages, coverage, inline = source_check(SCRIPT, segs)
+    assert pages == 3 and coverage is not None and coverage > 0.85 and inline == ()
+    # 原文后来加了一大段，片段没跟上：覆盖率明显下降
+    _p, low, _i = source_check(SCRIPT + "\n" + "后面又加了很长的一段新内容，还没有重新预处理过，所以片段里完全没有。" * 2, segs)
+    assert low is not None and low < 0.7
+    # 页码标记写在句子里：不会分页，单独列出来提醒
+    _p, _c, inline = source_check("开场白。【第 2 页】接着讲。\n【第 3 页】\n结尾。", ())
+    assert inline == ("【第 2 页】",)
+    assert source_check("", ())[1] is None
 
 
 def test_subtitle_lines():
@@ -98,6 +111,12 @@ def test_package(client):
     assert [(s["index"], s["label"], s["segment_ids"]) for s in p["sections"]] == [
         (s["index"], s["label"], [by_index[i] for i in s["segments"]]) for s in sec
     ]
+    # 导出后列表显示已导出；导出不算修改文稿
+    assert p["exported_at"] and p["updated_at"] == project["updated_at"]
+    assert p["source_check"]["pages"] == 3 and p["source_check"]["coverage"] > 0.85
+    item = next(x for x in client.get("/api/v1/projects").json() if x["id"] == project["id"])
+    assert item["exported_at"] and item["stale_count"] == 0 and item["done_count"] == 5
+
 
     # 时间轴接口返回同一份清单（不打包音频）
     t = client.get(f"/api/v1/projects/{project['id']}/timeline").json()

@@ -50,3 +50,15 @@ router.beforeEach(async (to) => {
 export function resetAuthCheck() {
   checked = false
 }
+
+/** 首屏显示后，空闲时把其他页面的代码先下载好：第一次切换页面时不再等下载、闪一下空白 */
+export function prefetchPages() {
+  const run = () => {
+    for (const r of router.getRoutes()) {
+      const c = r.components?.default
+      if (typeof c === 'function') void (c as () => Promise<unknown>)().catch(() => {})
+    }
+  }
+  const idle = (window as Window & { requestIdleCallback?: (cb: () => void) => void }).requestIdleCallback
+  router.isReady().then(() => (idle ? idle(run) : setTimeout(run, 1500)))
+}

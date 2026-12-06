@@ -61,6 +61,8 @@ class Project(Base):
     subject: Mapped[str] = mapped_column(String(20), default="general")
     # 整体替换分段前的快照（最近几次），用于撤销 AI 或重新预处理的改动
     segment_snapshots: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    # 最近一次导出（网页导出或 AI 导出交付包），文稿列表据此显示「已导出」
+    exported_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow

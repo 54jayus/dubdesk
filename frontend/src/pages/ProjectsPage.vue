@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { api, errorMessage, type McpSettings, type ProjectSummary, type Voice } from '../api/client'
+import { api, errorMessage, type McpSettings, type ProjectListItem, type Voice } from '../api/client'
 import { confirmDialog, toast } from '../ui'
+import MenuButton from '../components/MenuButton.vue'
+import { projectStage, STAGES, type Stage } from '../projectStage'
 
 const router = useRouter()
-const projects = ref<ProjectSummary[]>([])
+const projects = ref<ProjectListItem[]>([])
 const voices = ref<Voice[]>([])
 const mcp = ref<McpSettings | null>(null)
 const loaded = ref(false)
@@ -13,10 +15,20 @@ const error = ref('')
 const title = ref('')
 const creating = ref(false)
 const search = ref('')
+const stage = ref<Stage | 'all'>('all')
+
+const stageCounts = computed(() => {
+  const counts = new Map<Stage, number>()
+  for (const p of projects.value) counts.set(projectStage(p).stage, (counts.get(projectStage(p).stage) ?? 0) + 1)
+  return counts
+})
+const stageChips = computed(() => STAGES.filter((s) => stageCounts.value.get(s.key)))
 
 const filtered = computed(() => {
   const q = search.value.trim().toLowerCase()
-  return q ? projects.value.filter((p) => p.title.toLowerCase().includes(q)) : projects.value
+  return projects.value.filter(
+    (p) => (!q || p.title.toLowerCase().includes(q)) && (stage.value === 'all' || projectStage(p).stage === stage.value),
+  )
 })
 
 // 新手引导：三步各自是否完成
@@ -59,7 +71,7 @@ async function create() {
   }
 }
 
-async function remove(p: ProjectSummary) {
+async function remove(p: ProjectListItem) {
   const ok = await confirmDialog({ title: `删除「${p.title}」？`, message: '文稿、片段和全部生成的音频都会删除，无法撤销。', confirmText: '删除', danger: true })
   if (!ok) return
   try {
@@ -79,7 +91,7 @@ function fmt(s: string) {
   if (days < 7) return `${days} 天前`
   return d.toLocaleDateString('zh-CN')
 }
-const pct = (p: ProjectSummary) => (p.segment_count ? Math.round(((p.done_count ?? 0) / p.segment_count) * 100) : 0)
+const pct = (p: ProjectListItem) => (p.segment_count ? Math.round(((p.done_count ?? 0) / p.segment_count) * 100) : 0)
 
 onMounted(load)
 </script>
@@ -120,6 +132,18 @@ onMounted(load)
     <template v-else-if="projects.length">
       <div class="list-head row">
         <span class="muted small">{{ projects.length }} 篇</span>
+        <nav v-if="stageChips.length > 1" class="row stages" aria-label="按进度筛选">
+          <button type="button" class="stage-chip" :class="{ on: stage === 'all' }" @click="stage = 'all'">全部</button>
+          <button
+            v-for="c in stageChips"
+            :key="c.key"
+            type="button"
+            class="stage-chip"
+            :class="{ on: stage === c.key }"
+            :title="c.hint"
+            @click="stage = stage === c.key ? 'all' : c.key"
+          >{{ c.label }} {{ stageCounts.get(c.key) }}</button>
+        </nav>
         <div class="spacer" />
         <input v-if="projects.length > 6" v-model="search" class="search" placeholder="搜索标题" aria-label="搜索文稿" />
       </div>
@@ -131,16 +155,17 @@ onMounted(load)
               <div class="faint small">{{ voiceName(p.voice_id ?? null) }} · {{ fmt(p.updated_at) }}</div>
             </div>
             <div class="prog">
-              <template v-if="p.segment_count">
-                <span class="small muted">{{ p.done_count }} / {{ p.segment_count }} 段</span>
-                <div class="progress"><div :style="{ width: pct(p) + '%' }" /></div>
-              </template>
-              <span v-else class="small faint">未分段</span>
+              <span class="small stage" :class="projectStage(p).stage">{{ projectStage(p).text }}</span>
+              <div v-if="p.segment_count" class="progress"><div :style="{ width: pct(p) + '%' }" /></div>
             </div>
           </router-link>
-          <button class="btn small ghost danger del" :aria-label="`删除 ${p.title}`" @click="remove(p)">删除</button>
+          <MenuButton
+            class="ghost more"
+            :aria-label="`${p.title} 的更多操作`"
+            :items="[{ label: '删除文稿…', danger: true, run: () => remove(p) }]"
+          />
         </li>
-        <li v-if="!filtered.length" class="empty small">没有匹配的文稿</li>
+        <li v-if="!filtered.length" class="empty small">没有符合条件的文稿</li>
       </ul>
     </template>
     <div v-else-if="!showGuide" class="empty">
@@ -170,12 +195,21 @@ onMounted(load)
 .t { font-family: var(--font-serif); font-size: 18px; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .prog { width: 160px; display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
 .prog .progress { width: 100%; }
-.del { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); opacity: 0.45; transition: opacity 0.15s; }
-.list li:hover .del, .del:focus-visible { opacity: 1; }
+.list li > .menu-wrap { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); }
+.more { opacity: 0.6; font-size: 16px; line-height: 1; padding: 4px 10px; }
+.list li:hover .more, .more:focus-visible, .more[aria-expanded='true'] { opacity: 1; }
+.stages { gap: 4px; margin-left: 12px; flex-wrap: wrap; }
+.stage-chip { border: 1px solid var(--border); background: none; color: var(--muted); border-radius: 999px; padding: 1px 10px; font: inherit; font-size: 12.5px; cursor: pointer; }
+.stage-chip:hover { border-color: var(--border-strong); color: var(--text); }
+.stage-chip.on { background: var(--ink); color: var(--ink-contrast); border-color: var(--ink); }
+.stage { color: var(--muted); white-space: nowrap; }
+.stage.generate { color: var(--warn); }
+.stage.listen { color: var(--accent); }
+.stage.exported { color: var(--ok); }
 @media (max-width: 760px) {
   .create { flex-direction: column; }
   .item { flex-direction: column; align-items: flex-start; gap: 8px; padding-right: 64px; }
   .prog { width: 100%; align-items: flex-start; }
-  .del { opacity: 0.85; }
+  .more { opacity: 0.85; }
 }
 </style>

@@ -82,3 +82,30 @@ def group_sections(original: str, segment_texts: list[str]) -> list[tuple[Sectio
         if owner is not None:
             groups.setdefault(owner, []).append(i)
     return [(s, groups[s.index]) for s in sections if s.index in groups]
+
+
+# 写在句子里、没有独占一行的页码标记：不会被当作分页，也会被当成正文朗读
+_INLINE_MARKER_RE = re.compile(r"【\s*第\s*[0-9一二三四五六七八九十百]+\s*页\s*】")
+
+
+@lru_cache(maxsize=64)
+def source_check(original: str, segment_texts: tuple[str, ...]) -> tuple[int, float | None, tuple[str, ...]]:
+    """(分页标记数, 原文正文被片段覆盖的比例, 没有独占一行的页码标记)。
+
+    覆盖率按忽略标点后的逐字对齐算：保守模式应接近 100%；明显偏低说明原文改过还没重新预处理，
+    或者片段被大段删改过。
+    """
+    sections, a, _owner = find_sections(original)
+    inline = tuple(
+        m.group(0)
+        for line in original.replace("\r\n", "\n").split("\n")
+        if not _SECTION_LINE_RE.match(line)
+        for m in _INLINE_MARKER_RE.finditer(line)
+    )
+    if not segment_texts or not a:
+        return len(sections), None, inline
+    b = "".join(strip_punct(t) for t in segment_texts)
+    matched = sum(
+        blk.size for blk in SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks() if blk.size >= MIN_RUN
+    )
+    return len(sections), round(matched / len(a), 3), inline

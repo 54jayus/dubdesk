@@ -170,7 +170,7 @@ def _check_pronunciations(prons: list[Pronunciation], source: str) -> list[dict[
     return out
 
 
-UNHINTED_LOCK_PREFIX = "试听："
+UNHINTED_LOCK_PREFIX = projects_api.UNHINTED_LOCK_PREFIX
 
 
 def _unhinted(synth: str, prons: list[dict[str, str]], locks: list[dict[str, str]]) -> list[dict[str, str]]:
@@ -485,6 +485,7 @@ def _register_tools(srv: MCPServer) -> None:
             finally:
                 shutil.rmtree(work, ignore_errors=True)
             _prune_exports(p.id)
+            projects_api.mark_exported(s, p)
         host = (ctx.headers or {}).get("host")
         qc: dict[str, int] = {}
         for seg in manifest["segments"]:
@@ -621,9 +622,7 @@ def _prune_exports(project_id: int) -> None:
 
 
 def _needs_listening(seg: Any) -> bool:
-    """与网页「需要试听」一致（frontend/src/api/client.ts needsListening）。"""
-    return bool(seg.current_audio_id) and not seg.qc_ack and not seg.audio_stale and (
-        seg.qc_state in ("review", "unchecked") or bool(seg.hints) or any(w.startswith(UNHINTED_LOCK_PREFIX) for w in seg.warnings))
+    return projects_api.needs_listening(seg)
 
 
 def _serve_export(request: Request) -> Response:

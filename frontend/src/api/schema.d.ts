@@ -1353,6 +1353,59 @@ export interface components {
             /** Segments */
             segments?: components["schemas"]["SegmentDraft"][];
         };
+        /**
+         * ProjectListItem
+         * @description 文稿列表的一行：多带几个进度数，用来按状态筛选。
+         */
+        ProjectListItem: {
+            /** Id */
+            id: number;
+            /** Title */
+            title: string;
+            /** Mode */
+            mode: string;
+            /** Voice Id */
+            voice_id: number | null;
+            /** Engine Id */
+            engine_id: string | null;
+            /**
+             * Subject
+             * @default general
+             */
+            subject?: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /**
+             * Segment Count
+             * @default 0
+             */
+            segment_count?: number;
+            /**
+             * Done Count
+             * @default 0
+             */
+            done_count?: number;
+            /** Exported At */
+            exported_at?: string | null;
+            /**
+             * Stale Count
+             * @default 0
+             */
+            stale_count?: number;
+            /**
+             * Listen Count
+             * @default 0
+             */
+            listen_count?: number;
+        };
         /** ProjectOut */
         ProjectOut: {
             /** Id */
@@ -1390,6 +1443,8 @@ export interface components {
              * @default 0
              */
             done_count?: number;
+            /** Exported At */
+            exported_at?: string | null;
             /** Original Text */
             original_text: string;
             /** Snapshots */
@@ -1397,6 +1452,7 @@ export interface components {
             qc_summary?: components["schemas"]["QCSummary"];
             /** Sections */
             sections?: components["schemas"]["ProjectSection"][];
+            source_check?: components["schemas"]["SourceCheck"];
             /** Segments */
             segments: components["schemas"]["SegmentOut"][];
         };
@@ -1426,44 +1482,6 @@ export interface components {
             label: string;
             /** Segment Ids */
             segment_ids: number[];
-        };
-        /** ProjectSummary */
-        ProjectSummary: {
-            /** Id */
-            id: number;
-            /** Title */
-            title: string;
-            /** Mode */
-            mode: string;
-            /** Voice Id */
-            voice_id: number | null;
-            /** Engine Id */
-            engine_id: string | null;
-            /**
-             * Subject
-             * @default general
-             */
-            subject?: string;
-            /**
-             * Created At
-             * Format: date-time
-             */
-            created_at: string;
-            /**
-             * Updated At
-             * Format: date-time
-             */
-            updated_at: string;
-            /**
-             * Segment Count
-             * @default 0
-             */
-            segment_count?: number;
-            /**
-             * Done Count
-             * @default 0
-             */
-            done_count?: number;
         };
         /** Pronunciation */
         Pronunciation: {
@@ -1679,6 +1697,21 @@ export interface components {
             source: string;
             /** Segment Count */
             segment_count: number;
+        };
+        /**
+         * SourceCheck
+         * @description 原文和片段对不对得上。
+         */
+        SourceCheck: {
+            /**
+             * Pages
+             * @default 0
+             */
+            pages?: number;
+            /** Coverage */
+            coverage?: number | null;
+            /** Inline Markers */
+            inline_markers?: string[];
         };
         /** SystemStatus */
         SystemStatus: {
@@ -2402,7 +2435,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ProjectSummary"][];
+                    "application/json": components["schemas"]["ProjectListItem"][];
                 };
             };
         };

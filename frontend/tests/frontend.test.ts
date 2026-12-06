@@ -4,6 +4,7 @@ import { needsGeneration, needsListening } from '../src/api/client.ts'
 import { pinyinMarks, toneMark } from '../src/pinyin.ts'
 import { buildPageRows } from '../src/pageRows.ts'
 import { busySegmentIds, summarizeJobs } from '../src/jobs.ts'
+import { projectStage } from '../src/projectStage.ts'
 import { buildSegmentPieces } from '../src/segmentPieces.ts'
 
 test('toneMark and pinyinMarks handle standard, v/u:, ou, iu/ui, neutral tone', () => {
@@ -127,4 +128,13 @@ test('busySegmentIds and summarizeJobs track several jobs at once', () => {
   assert.equal(sum.eta_seconds, 26)
   assert.equal(summarizeJobs([old])!.status, 'completed')
   assert.equal(summarizeJobs([]), null)
+})
+
+test('projectStage orders scripts by what is left to do', () => {
+  const row = (o: object) => ({ segment_count: 10, done_count: 10, stale_count: 0, listen_count: 0, exported_at: null, ...o })
+  assert.deepEqual(projectStage(row({ segment_count: 0, done_count: 0 })), { stage: 'empty', text: '未分段' })
+  assert.deepEqual(projectStage(row({ done_count: 7, stale_count: 1 })), { stage: 'generate', text: '3 段未生成，1 段待重新生成' })
+  assert.equal(projectStage(row({ listen_count: 2, exported_at: '2026-12-06T00:00:00Z' })).stage, 'listen')
+  assert.equal(projectStage(row({})).stage, 'ready')
+  assert.equal(projectStage(row({ exported_at: '2026-12-06T00:00:00Z' })).stage, 'exported')
 })

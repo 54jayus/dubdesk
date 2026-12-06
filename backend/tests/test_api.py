@@ -111,6 +111,11 @@ def test_full_flow(client):
     prons = kept["pronunciations"]
     stale = client.patch(f"/api/v1/segments/{seg['id']}", json={"pronunciations": []}).json()
     assert stale["audio_stale"]
+    listed = next(x for x in client.get("/api/v1/projects").json() if x["id"] == pid)
+    assert listed["stale_count"] == 1 and listed["listen_count"] == sum(
+        1 for x in client.get(f"/api/v1/projects/{pid}").json()["segments"]
+        if x["current_audio_id"] and not x["qc_ack"] and not x["audio_stale"]
+        and (x["qc_state"] in ("review", "unchecked") or x["hints"]))
     assert not client.patch(f"/api/v1/segments/{seg['id']}", json={"pronunciations": prons}).json()["audio_stale"]
 
     # 修改文本后重新规范化
@@ -240,3 +245,19 @@ def test_web_index_not_cached(client):
     assert r.headers["cache-control"] == "no-cache"
     asset = next(iter(re.findall(r"(assets/[^\"]+\.js)", r.text)), None)
     assert asset and "immutable" in client.get("/" + asset).headers["cache-control"]
+
+
+def test_old_audio_rows_without_qc(client):
+    """早期数据库里 qc 等列是后来加的，旧音频记录为 NULL，不能让文稿打不开。"""
+    from sqlalchemy import update
+
+    from app.core.db import session_scope
+    from app.models import SegmentAudio
+
+    project = client.post("/api/v1/projects", json={"title": "旧", "segments": [{"text": "你好。"}]}).json()
+    wait_job(client, client.post(f"/api/v1/projects/{project['id']}/generate", json={}).json()["id"])
+    with session_scope() as s:
+        s.execute(update(SegmentAudio).values(qc=None, warnings=None))
+        s.commit()
+    assert client.get(f"/api/v1/projects/{project['id']}").status_code == 200
+    assert client.get("/api/v1/projects").status_code == 200

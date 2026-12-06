@@ -10,7 +10,7 @@ from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.core.auth import require_auth
@@ -23,6 +23,7 @@ from app.schemas import (
     GenerateIn,
     JobOut,
     ProjectIn,
+    ProjectListItem,
     ProjectOut,
     ProjectPatch,
     ProjectSection,
@@ -35,6 +36,7 @@ from app.schemas import (
     SegmentPatch,
     SegmentsReplace,
     SnapshotInfo,
+    SourceCheck,
 )
 from app.services import export as export_service
 from app.services.audio import ffmpeg, processing
@@ -42,7 +44,7 @@ from app.services.dictionary import load_dictionary
 from app.services.generation.service import GenerationError, audio_stale, create_job
 from app.services.qc.risk import risk_hints
 from app.services.text.pipeline import finalize
-from app.services.text.sections import group_sections
+from app.services.text.sections import group_sections, source_check
 from app.workers.generation import get_worker
 
 router = APIRouter(tags=["projects"], dependencies=[Depends(require_auth)])
@@ -93,6 +95,34 @@ def _summary(p: Project) -> ProjectSummary:
     return s
 
 
+# AI 锁定了系统没有提示的读音时写下的提醒，以此开头的片段算「需要试听」
+UNHINTED_LOCK_PREFIX = "试听："
+
+
+def needs_listening(seg: SegmentOut) -> bool:
+    """与网页「需要试听」一致（frontend/src/api/client.ts needsListening）。"""
+    return bool(seg.current_audio_id) and not seg.qc_ack and not seg.audio_stale and (
+        seg.qc_state in ("review", "unchecked") or bool(seg.hints)
+        or any(w.startswith(UNHINTED_LOCK_PREFIX) for w in seg.warnings))
+
+
+def _list_item(session: Session, p: Project) -> ProjectListItem:
+    item = ProjectListItem(**_summary(p).model_dump())
+    for seg in p.segments:
+        out = _segment_out(session, seg)
+        item.stale_count += out.audio_stale
+        item.listen_count += needs_listening(out)
+    return item
+
+
+def mark_exported(session: Session, p: Project) -> None:
+    """记下导出时间；不算对文稿的修改，updated_at 不变。"""
+    session.execute(
+        update(Project).where(Project.id == p.id).values(exported_at=datetime.now(UTC), updated_at=Project.updated_at)
+    )
+    session.commit()
+
+
 def _project_out(session: Session, p: Project) -> ProjectOut:
     base = _summary(p).model_dump()
     segments = [_segment_out(session, s) for s in p.segments]
@@ -108,8 +138,10 @@ def _project_out(session: Session, p: Project) -> ProjectOut:
         ProjectSection(index=sec.index, label=sec.label, segment_ids=[p.segments[i].id for i in idxs])
         for sec, idxs in group_sections(p.original_text or "", [s.source_text for s in p.segments])
     ]
+    pages, coverage, inline = source_check(p.original_text or "", tuple(s.source_text for s in p.segments))
     return ProjectOut(
         **base, original_text=p.original_text, segments=segments, qc_summary=qc, snapshots=snapshots, sections=sections,
+        source_check=SourceCheck(pages=pages, coverage=coverage, inline_markers=list(inline)),
     )
 
 
@@ -132,10 +164,10 @@ def _make_segments(drafts: list[SegmentDraft]) -> list[Segment]:
 
 
 # ---- 文稿 -----------------------------------------------------------------
-@router.get("/projects", response_model=list[ProjectSummary])
-def list_projects(session: Session = Depends(get_session)) -> list[ProjectSummary]:
+@router.get("/projects", response_model=list[ProjectListItem])
+def list_projects(session: Session = Depends(get_session)) -> list[ProjectListItem]:
     rows = session.scalars(select(Project).order_by(Project.updated_at.desc())).all()
-    return [_summary(p) for p in rows]
+    return [_list_item(session, p) for p in rows]
 
 
 @router.post("/projects", response_model=ProjectOut, status_code=201)
@@ -405,6 +437,7 @@ def export_project(
     if format == "package":
         voice = session.get(Voice, p.voice_id) if p.voice_id else None
         zpath = export_service.write_package(p, export_parts, voice.name if voice else None, workdir, safe_title)
+        mark_exported(session, p)
         return FileResponse(zpath, media_type="application/zip", filename=zpath.name)
 
     if format == "zip":
@@ -417,6 +450,7 @@ def export_project(
 
     wav = workdir / f"{safe_title}.wav"
     processing.concat([(path, pause) for path, pause, _ in parts], wav)
+    mark_exported(session, p)
     if format == "mp3":
         mp3 = workdir / f"{safe_title}.mp3"
         try:
