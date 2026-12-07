@@ -104,31 +104,129 @@ const NODE_LAYOUT: NodeRect[] = [
   { id: 'exportPkg', x: 640, y: 468, w: 266, h: 68 },
 ]
 
+type Side = 'top' | 'bottom' | 'left' | 'right'
+/** 连接点：节点某一边上的位置，at 为沿该边的比例（0–1）；终点用 'align' 表示与起点对齐、直线连过去 */
+interface Port {
+  node: string
+  side: Side
+  at?: number | 'align'
+}
+
+interface EdgeSpec {
+  id: string
+  from: Port
+  to: Port
+  /** 走线通道：从起点出发交替的 y / x 坐标（起点在上下边时先取 y，在左右边时先取 x） */
+  lanes?: number[]
+  dashed?: boolean
+  label?: string
+}
+
+interface Pt {
+  x: number
+  y: number
+}
+
 interface EdgeDef {
   id: string
   from: string
   to: string
   d: string
   dashed?: boolean
-  label?: string
-  lx?: number
-  ly?: number
-  lw?: number
+  label?: { text: string; x: number; y: number; w: number }
 }
 
-const EDGES: EdgeDef[] = [
-  { id: 'web-api', from: 'web', to: 'api', d: 'M 210 106 L 210 134 L 142 134 L 142 184', label: 'HTTP · Cookie', lx: 150, ly: 134, lw: 92 },
-  { id: 'mcp-api', from: 'mcp', to: 'api', d: 'M 650 106 L 650 134 L 185 134 L 185 184', dashed: true, label: 'Streamable HTTP · Bearer', lx: 460, ly: 134, lw: 154 },
-  { id: 'api-text', from: 'api', to: 'textPipe', d: 'M 244 221 L 264 221' },
-  { id: 'text-queue', from: 'textPipe', to: 'queue', d: 'M 468 221 L 488 221' },
-  { id: 'queue-audio', from: 'queue', to: 'audioProc', d: 'M 692 221 L 712 221' },
-  { id: 'text-llm', from: 'textPipe', to: 'llm', d: 'M 336 258 L 336 286 L 120 286 L 120 334', dashed: true, label: '可选 · 脱敏调用', lx: 228, ly: 286, lw: 98 },
-  { id: 'queue-tts', from: 'queue', to: 'tts', d: 'M 520 258 L 520 334', label: '子进程 IPC', lx: 520, ly: 286, lw: 76 },
-  { id: 'audio-asr', from: 'audioProc', to: 'asr', d: 'M 816 258 L 816 286 L 773 286 L 773 334', label: '回检子进程', lx: 794, ly: 286, lw: 74 },
-  { id: 'api-db', from: 'api', to: 'sqlite', d: 'M 102 258 L 102 292 L 30 292 L 30 502 L 54 502' },
-  { id: 'audio-storage', from: 'audioProc', to: 'storage', d: 'M 756 258 L 756 292 L 626 292 L 626 426 L 480 426 L 480 468' },
-  { id: 'audio-export', from: 'audioProc', to: 'exportPkg', d: 'M 874 258 L 874 292 L 930 292 L 930 502 L 906 502' },
+const NODE_BY_ID = Object.fromEntries(NODE_LAYOUT.map((n) => [n.id, n]))
+
+function portPoint(p: Port, alignTo?: Pt): Pt {
+  const n = NODE_BY_ID[p.node]!
+  const t = p.at === 'align' || p.at === undefined ? 0.5 : p.at
+  const ax = p.at === 'align' && alignTo ? alignTo.x : n.x + n.w * t
+  const ay = p.at === 'align' && alignTo ? alignTo.y : n.y + n.h * t
+  switch (p.side) {
+    case 'top': return { x: ax, y: n.y }
+    case 'bottom': return { x: ax, y: n.y + n.h }
+    case 'left': return { x: n.x, y: ay }
+    case 'right': return { x: n.x + n.w, y: ay }
+  }
+}
+
+const isVertical = (side: Side) => side === 'top' || side === 'bottom'
+
+/** 正交走线：起点 → 通道 → 对齐终点的拐角 → 终点；去掉重复点与共线的中间点 */
+function routePoints(spec: EdgeSpec): Pt[] {
+  const a = portPoint(spec.from)
+  const b = portPoint(spec.to, a)
+  const pts: Pt[] = [a]
+  let vertical = isVertical(spec.from.side)
+  for (const lane of spec.lanes ?? []) {
+    const cur = pts[pts.length - 1]!
+    pts.push(vertical ? { x: cur.x, y: lane } : { x: lane, y: cur.y })
+    vertical = !vertical
+  }
+  const cur = pts[pts.length - 1]!
+  pts.push(isVertical(spec.to.side) ? { x: b.x, y: cur.y } : { x: cur.x, y: b.y }, b)
+  const out: Pt[] = []
+  for (const p of pts) {
+    const last = out[out.length - 1]
+    if (last && Math.abs(last.x - p.x) < 0.01 && Math.abs(last.y - p.y) < 0.01) continue
+    const prev = out[out.length - 2]
+    if (prev && last && ((prev.x === last.x && last.x === p.x) || (prev.y === last.y && last.y === p.y))) out.pop()
+    out.push(p)
+  }
+  return out
+}
+
+/** 标签胶囊宽度：中文按 10.5px、其他字符按 6.2px 估算 */
+function labelWidth(text: string) {
+  let w = 0
+  for (const ch of text) w += /[\u3000-\u9fff\uff00-\uffef]/.test(ch) ? 10.5 : 6.2
+  return Math.round(w + 18)
+}
+
+function buildEdge(spec: EdgeSpec): EdgeDef {
+  const pts = routePoints(spec)
+  const d = pts.map((p, i) => `${i ? 'L' : 'M'} ${p.x} ${p.y}`).join(' ')
+  let label: EdgeDef['label']
+  if (spec.label) {
+    // 标签放在最长一段的中点
+    let best = 0
+    let bestLen = -1
+    for (let i = 0; i + 1 < pts.length; i++) {
+      const len = Math.abs(pts[i + 1]!.x - pts[i]!.x) + Math.abs(pts[i + 1]!.y - pts[i]!.y)
+      if (len > bestLen) { best = i; bestLen = len }
+    }
+    const p = pts[best]!
+    const q = pts[best + 1]!
+    label = { text: spec.label, x: (p.x + q.x) / 2, y: (p.y + q.y) / 2, w: labelWidth(spec.label) }
+  }
+  return { id: spec.id, from: spec.from.node, to: spec.to.node, d, dashed: spec.dashed, label }
+}
+
+// 层间走线通道（落在相邻两层背景框之间的空隙里）
+const LANE_1_2 = 134
+const LANE_2_3 = 286
+const LANE_2_3_LOW = 292
+const LANE_3_4 = 426
+const LEFT_GUTTER = 30
+const RIGHT_GUTTER = 930
+const MID_GUTTER = 626
+
+const EDGE_SPECS: EdgeSpec[] = [
+  { id: 'web-api', from: { node: 'web', side: 'bottom', at: 0.35 }, to: { node: 'api', side: 'top', at: 0.5 }, lanes: [LANE_1_2], label: 'HTTP · Cookie' },
+  { id: 'mcp-api', from: { node: 'mcp', side: 'bottom', at: 0.29 }, to: { node: 'api', side: 'top', at: 0.71 }, lanes: [LANE_1_2], dashed: true, label: 'Streamable HTTP · Bearer' },
+  { id: 'api-text', from: { node: 'api', side: 'right' }, to: { node: 'textPipe', side: 'left' } },
+  { id: 'text-queue', from: { node: 'textPipe', side: 'right' }, to: { node: 'queue', side: 'left' } },
+  { id: 'queue-audio', from: { node: 'queue', side: 'right' }, to: { node: 'audioProc', side: 'left' } },
+  { id: 'text-llm', from: { node: 'textPipe', side: 'bottom', at: 0.35 }, to: { node: 'llm', side: 'top', at: 0.25 }, lanes: [LANE_2_3], dashed: true, label: '可选 · 脱敏调用' },
+  { id: 'queue-tts', from: { node: 'queue', side: 'bottom', at: 0.16 }, to: { node: 'tts', side: 'top', at: 'align' }, label: '子进程 IPC' },
+  { id: 'audio-asr', from: { node: 'audioProc', side: 'bottom', at: 0.5 }, to: { node: 'asr', side: 'top', at: 0.5 }, lanes: [LANE_2_3], label: '回检子进程' },
+  { id: 'api-db', from: { node: 'api', side: 'bottom', at: 0.3 }, to: { node: 'sqlite', side: 'left' }, lanes: [LANE_2_3_LOW, LEFT_GUTTER] },
+  { id: 'audio-storage', from: { node: 'audioProc', side: 'bottom', at: 0.21 }, to: { node: 'storage', side: 'top' }, lanes: [LANE_2_3_LOW, MID_GUTTER, LANE_3_4] },
+  { id: 'audio-export', from: { node: 'audioProc', side: 'bottom', at: 0.78 }, to: { node: 'exportPkg', side: 'right' }, lanes: [LANE_2_3_LOW, RIGHT_GUTTER] },
 ]
+
+const EDGES: EdgeDef[] = EDGE_SPECS.map(buildEdge)
 
 interface LayerBand {
   id: string
@@ -220,24 +318,24 @@ const gpuSummary = computed(() => {
           <!-- 3. 连线标签胶囊（带背景遮罩，不与线条打架） -->
           <g>
             <g v-for="edge in EDGES" :key="'lbl-' + edge.id">
-              <template v-if="edge.label && edge.lx != null && edge.ly != null">
+              <template v-if="edge.label">
                 <rect
-                  :x="edge.lx - (edge.lw ?? 84) / 2"
-                  :y="edge.ly - 9"
-                  :width="edge.lw ?? 84"
+                  :x="edge.label.x - edge.label.w / 2"
+                  :y="edge.label.y - 9"
+                  :width="edge.label.w"
                   height="18"
                   rx="9"
                   class="edge-pill"
                   :class="{ active: isEdgeActive(edge) }"
                 />
                 <text
-                  :x="edge.lx"
-                  :y="edge.ly + 3.5"
+                  :x="edge.label.x"
+                  :y="edge.label.y + 3.5"
                   text-anchor="middle"
                   class="edge-label"
                   :class="{ active: isEdgeActive(edge) }"
                 >
-                  {{ edge.label }}
+                  {{ edge.label.text }}
                 </text>
               </template>
             </g>
@@ -422,12 +520,6 @@ const gpuSummary = computed(() => {
 /* 降级对照表 */
 .deg-card { padding: 18px 22px; display: flex; flex-direction: column; gap: 10px; }
 .deg-table { min-width: 560px; font-size: 13.5px; }
-
-.tone-pine { --tone-fg: var(--t-pine); --tone-soft: var(--t-pine-soft); --tone-bd: var(--t-pine-bd); }
-.tone-amber { --tone-fg: var(--t-amber); --tone-soft: var(--t-amber-soft); --tone-bd: var(--t-amber-bd); }
-.tone-indigo { --tone-fg: var(--t-indigo); --tone-soft: var(--t-indigo-soft); --tone-bd: var(--t-indigo-bd); }
-.tone-coral { --tone-fg: var(--t-coral); --tone-soft: var(--t-coral-soft); --tone-bd: var(--t-coral-bd); }
-.tone-plum { --tone-fg: var(--t-plum); --tone-soft: var(--t-plum-soft); --tone-bd: var(--t-plum-bd); }
 
 @media (max-width: 760px) {
   .arch-card, .deg-card { padding: 16px; }

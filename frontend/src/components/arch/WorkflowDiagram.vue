@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { ENTRY_MODES, WORKFLOW_STEPS, type WorkflowStep } from '../../data/architectureData'
+import { ENTRY_MODES, WORKFLOW_STEPS, retryLabel, type RetrySettings, type WorkflowStep } from '../../data/architectureData'
+
+const props = defineProps<{ retry: RetrySettings | null }>()
+const retryOn = computed(() => props.retry?.qc_auto_retry ?? true)
+const retryText = computed(() => retryLabel(props.retry, true))
 
 const activeId = ref<string>(WORKFLOW_STEPS[0]!.id)
 const activeStep = computed<WorkflowStep>(
@@ -56,7 +60,7 @@ const NODE_XS = [80, 240, 400, 560, 720, 880]
             d="M 720 126 C 720 156, 560 156, 560 126"
             fill="none"
             class="retry-arc"
-            :class="{ on: activeId === 'qc' || activeId === 'synthesize' }"
+            :class="{ on: retryOn && (activeId === 'qc' || activeId === 'synthesize') }"
             stroke-dasharray="4 4"
           />
           <text
@@ -64,9 +68,9 @@ const NODE_XS = [80, 240, 400, 560, 720, 880]
             y="160"
             text-anchor="middle"
             class="arc-label"
-            :class="{ on: activeId === 'qc' || activeId === 'synthesize' }"
+            :class="{ on: retryOn && (activeId === 'qc' || activeId === 'synthesize') }"
           >
-            回检未通过 · 换 Seed 自动重试 (≤3)
+            {{ retryText }}
           </text>
 
           <!-- 主连接线 -->
@@ -144,9 +148,7 @@ const NODE_XS = [80, 240, 400, 560, 720, 880]
 
             <!-- 标题与微标签 -->
             <text x="0" y="10" text-anchor="middle" class="node-title">{{ step.short }}</text>
-            <text x="0" y="30" text-anchor="middle" class="node-sub">
-              {{ step.id === 'ingest' ? '按页结构' : step.id === 'preprocess' ? '词典·规则·LLM' : step.id === 'proofread' ? '多音字锁定' : step.id === 'synthesize' ? '缓存·多版本' : step.id === 'qc' ? 'ASR·风险标红' : 'WAV·时间轴' }}
-            </text>
+            <text x="0" y="30" text-anchor="middle" class="node-sub">{{ step.tag }}</text>
           </g>
         </svg>
       </div>
@@ -298,13 +300,6 @@ const NODE_XS = [80, 240, 400, 560, 720, 880]
   background: var(--tone-soft); color: var(--tone-fg);
 }
 .entry-foot { padding-top: 4px; }
-
-/* 色调绑定 */
-.tone-pine { --tone-fg: var(--t-pine); --tone-soft: var(--t-pine-soft); --tone-bd: var(--t-pine-bd); }
-.tone-amber { --tone-fg: var(--t-amber); --tone-soft: var(--t-amber-soft); --tone-bd: var(--t-amber-bd); }
-.tone-indigo { --tone-fg: var(--t-indigo); --tone-soft: var(--t-indigo-soft); --tone-bd: var(--t-indigo-bd); }
-.tone-coral { --tone-fg: var(--t-coral); --tone-soft: var(--t-coral-soft); --tone-bd: var(--t-coral-bd); }
-.tone-plum { --tone-fg: var(--t-plum); --tone-soft: var(--t-plum-soft); --tone-bd: var(--t-plum-bd); }
 
 @media (max-width: 760px) {
   .diagram-card { padding: 16px; }

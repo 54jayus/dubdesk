@@ -135,7 +135,7 @@ onBeforeUnmount(() => {
             覆盖「文稿分页 → 预处理 → 校对锁定 → 本地 GPU 合成 → 三层自动质检 → 交付包导出」全链路；同时支持浏览器工作台与外部 AI 客户端（MCP）两种操作方式。
           </p>
         </div>
-        <WorkflowDiagram />
+        <WorkflowDiagram :retry="general" />
       </section>
 
       <!-- 02 文本流水线可视化 -->
@@ -171,7 +171,7 @@ onBeforeUnmount(() => {
             目标不是替代人耳，而是让创作者不必逐段全听：通过声学快筛、FunASR 拼音对齐回检与多音字风险标红三道防线，把人工试听集中到真正可疑的极少数片段。
           </p>
         </div>
-        <QcFunnelDiagram />
+        <QcFunnelDiagram :retry="general" />
       </section>
 
       <!-- 05 技术框架、数据模型与交付标准 -->
@@ -256,7 +256,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style>
-/* 本页专属多色模块调色板（非 scoped，确保 :root[data-theme='dark'] 正确覆盖子组件变量） */
+/* 本页专属多色模块调色板与色调绑定（非 scoped：子组件也要用，且深色主题要能覆盖） */
 .arch-page {
   --t-pine: #256353;
   --t-pine-soft: #e3f0eb;
@@ -292,6 +292,13 @@ onBeforeUnmount(() => {
   --t-plum-soft: #251c2c;
   --t-plum-bd: #4c3859;
 }
+
+/* 色调绑定：页面与各图组件共用，元素加 tone-xxx 类即可拿到 --tone-fg / --tone-soft / --tone-bd */
+.arch-page .tone-pine { --tone-fg: var(--t-pine); --tone-soft: var(--t-pine-soft); --tone-bd: var(--t-pine-bd); }
+.arch-page .tone-amber { --tone-fg: var(--t-amber); --tone-soft: var(--t-amber-soft); --tone-bd: var(--t-amber-bd); }
+.arch-page .tone-indigo { --tone-fg: var(--t-indigo); --tone-soft: var(--t-indigo-soft); --tone-bd: var(--t-indigo-bd); }
+.arch-page .tone-coral { --tone-fg: var(--t-coral); --tone-soft: var(--t-coral-soft); --tone-bd: var(--t-coral-bd); }
+.arch-page .tone-plum { --tone-fg: var(--t-plum); --tone-soft: var(--t-plum-soft); --tone-bd: var(--t-plum-bd); }
 </style>
 
 <style scoped>
@@ -389,12 +396,6 @@ onBeforeUnmount(() => {
 .tree-row { display: flex; flex-direction: column; gap: 2px; }
 .tree-path { font-size: 13px; color: var(--text); }
 .tree-path.dir { font-weight: 600; color: var(--t-pine); }
-
-.tone-pine { --tone-fg: var(--t-pine); --tone-soft: var(--t-pine-soft); --tone-bd: var(--t-pine-bd); }
-.tone-amber { --tone-fg: var(--t-amber); --tone-soft: var(--t-amber-soft); --tone-bd: var(--t-amber-bd); }
-.tone-indigo { --tone-fg: var(--t-indigo); --tone-soft: var(--t-indigo-soft); --tone-bd: var(--t-indigo-bd); }
-.tone-coral { --tone-fg: var(--t-coral); --tone-soft: var(--t-coral-soft); --tone-bd: var(--t-coral-bd); }
-.tone-plum { --tone-fg: var(--t-plum); --tone-soft: var(--t-plum-soft); --tone-bd: var(--t-plum-bd); }
 
 @media (max-width: 860px) {
   .sec-nav { top: var(--mobile-bar-h, 0px); }

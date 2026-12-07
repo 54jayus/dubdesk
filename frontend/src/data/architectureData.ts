@@ -12,6 +12,8 @@ export interface WorkflowStep {
   id: string
   num: string
   short: string
+  /** 图中节点标题下的一行小字 */
+  tag: string
   title: string
   subtitle: string
   tone: ArchTone
@@ -108,6 +110,22 @@ export interface ExportTreeItem {
   isDir?: boolean
 }
 
+/** 自动重试设置（取自 GeneralSettings；未读到时按后端默认值显示） */
+export interface RetrySettings {
+  qc_auto_retry: boolean
+  qc_max_retries: number
+}
+
+export const DEFAULT_RETRY: RetrySettings = { qc_auto_retry: true, qc_max_retries: 3 }
+
+/** 图中重试闭环的说明文字，跟随实际设置：次数可调、也可关闭 */
+export function retryLabel(r: RetrySettings | null | undefined, compact = false): string {
+  const cfg = r ?? DEFAULT_RETRY
+  if (!cfg.qc_auto_retry) return compact ? '自动重试已关闭' : '自动重试已关闭：未通过的片段直接进入人工试听'
+  const n = `${r ? '' : '默认'}≤${cfg.qc_max_retries} 次`
+  return compact ? `回检未通过 · 换 Seed 自动重试（${n}）` : `未通过：换 Seed 自动重试（${n}）并择优`
+}
+
 export const PRINCIPLES: PrincipleItem[] = [
   {
     id: 'local-tts',
@@ -144,6 +162,7 @@ export const WORKFLOW_STEPS: WorkflowStep[] = [
     id: 'ingest',
     num: '01',
     short: '文稿分页',
+    tag: '按页结构',
     title: '文稿录入与按页结构识别',
     subtitle: '粘贴讲稿，自动锚定课件页码',
     tone: 'pine',
@@ -161,6 +180,7 @@ export const WORKFLOW_STEPS: WorkflowStep[] = [
     id: 'preprocess',
     num: '02',
     short: '文本预处理',
+    tag: '词典·规则·LLM',
     title: '多级文本流水线与语义断句',
     subtitle: '词典优先 → 规则规范化 → 可选 LLM',
     tone: 'amber',
@@ -178,6 +198,7 @@ export const WORKFLOW_STEPS: WorkflowStep[] = [
     id: 'proofread',
     num: '03',
     short: '片段校对',
+    tag: '多音字锁定',
     title: '按页校对与多音字精准锁定',
     subtitle: '仅提示易错词，改动可撤销',
     tone: 'amber',
@@ -195,6 +216,7 @@ export const WORKFLOW_STEPS: WorkflowStep[] = [
     id: 'synthesize',
     num: '04',
     short: '本地合成',
+    tag: '缓存·多版本',
     title: '单 GPU 串行推理与版本缓存',
     subtitle: '子进程隔离 + 缓存复用 + 崩溃恢复',
     tone: 'indigo',
@@ -212,6 +234,7 @@ export const WORKFLOW_STEPS: WorkflowStep[] = [
     id: 'qc',
     num: '05',
     short: '三层质检',
+    tag: 'ASR·风险标红',
     title: '声学快筛 + FunASR 回检 + 风险标红',
     subtitle: '偶发错读自动换种子重试',
     tone: 'coral',
@@ -219,7 +242,7 @@ export const WORKFLOW_STEPS: WorkflowStep[] = [
     output: '质检结论（通过 / 重试后通过 / 待确认）与差异高亮',
     highlights: [
       '第 1 层检查语速、静音比与削波；第 2 层 FunASR 转写后转无声调拼音 difflib 对齐',
-      '未通过片段自动更换随机种子重试（默认最多 3 次），保留全版本并自动择优',
+      '未通过片段自动换种子（每次 +1）重新合成（默认最多 3 次，可在设置中调整或关闭），保留全版本并自动择优',
       '第 3 层对 ASR 难以判断的声调/多音字与连续密集字母标出人工复核提示',
     ],
     codePath: 'backend/app/services/qc/check.py',
@@ -229,6 +252,7 @@ export const WORKFLOW_STEPS: WorkflowStep[] = [
     id: 'export',
     num: '06',
     short: '试听交付',
+    tag: 'WAV·时间轴',
     title: '定向试听与标准化交付包导出',
     subtitle: '只听可疑段，一键交付下游剪辑',
     tone: 'plum',
@@ -877,7 +901,7 @@ export const QC_LAYERS: QcLayerSpec[] = [
       '连续 2+ 字不同、字母错读或差异 > 10% 判定未通过',
     ],
     catches: '漏字、多字、卡顿重复、英文字母错读或吞读',
-    action: '自动换随机种子重试（最多 3 次），保留全部版本并自动选最优版本',
+    action: '自动换种子（每次 +1）重新合成，默认最多 3 次、可在设置中调整；保留全部版本并自动选最优版本',
     codePath: 'backend/app/services/qc/compare.py',
   },
   {

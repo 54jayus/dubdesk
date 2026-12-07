@@ -1,5 +1,17 @@
 <script setup lang="ts">
-import { QC_LAYERS } from '../../data/architectureData'
+import { computed } from 'vue'
+import { QC_LAYERS, retryLabel, type RetrySettings } from '../../data/architectureData'
+
+const props = defineProps<{ retry: RetrySettings | null }>()
+
+const retryOn = computed(() => props.retry?.qc_auto_retry ?? true)
+const retryText = computed(() => retryLabel(props.retry))
+// 胶囊宽度随文字长度变化（中文约 11px/字），中心保持在 x=322
+const retryPillW = computed(() => Math.max(244, Math.round(retryText.value.length * 10.6 + 28)))
+
+// 示意数据：用来说明分流思路，不是统计结果
+const EXAMPLE = { total: 40, pass: 36, retried: 3, review: 1 }
+const pct = (n: number) => `${(n / EXAMPLE.total) * 100}%`
 </script>
 
 <template>
@@ -75,34 +87,41 @@ import { QC_LAYERS } from '../../data/architectureData'
           </g>
 
           <!-- 自动重试闭环（L1/L2 未通过 -> 换 Seed 重试） -->
-          <path
-            d="M 489 122 L 489 164 L 79 164 L 79 116"
-            fill="none"
-            class="retry-path"
-            marker-end="url(#qc-retry)"
-          />
-          <path d="M 266 122 L 266 164" fill="none" class="retry-path" />
-          <rect x="200" y="150" width="244" height="26" rx="13" class="retry-pill" />
-          <text x="322" y="167" text-anchor="middle" class="retry-text">未通过：换随机 Seed 自动重试 (≤3 次并择优)</text>
+          <g :class="{ 'retry-off': !retryOn }">
+            <path
+              d="M 489 122 L 489 164 L 79 164 L 79 116"
+              fill="none"
+              class="retry-path"
+              :marker-end="retryOn ? 'url(#qc-retry)' : undefined"
+            />
+            <path d="M 266 122 L 266 164" fill="none" class="retry-path" />
+            <rect :x="322 - retryPillW / 2" y="150" :width="retryPillW" height="26" rx="13" class="retry-pill" />
+            <text x="322" y="167" text-anchor="middle" class="retry-text">{{ retryText }}</text>
+          </g>
         </svg>
       </div>
 
-      <!-- 真实收益示例条 -->
+      <!-- 分流示意条（示意数据，非统计结果） -->
       <div class="yield-box">
         <div class="row">
-          <strong class="small">典型 40 段讲稿质检分流效果</strong>
+          <strong class="small">分流示意：一篇 {{ EXAMPLE.total }} 段的讲稿</strong>
+          <span class="example-tag small">示意数据 · 非实测</span>
           <span class="spacer" />
-          <span class="small muted">人工试听量减少约 90%+，只聚焦真正可疑的片段</span>
+          <span class="small muted">质检的目标是把人工试听集中到少数可疑片段，实际比例取决于文稿与引擎</span>
         </div>
-        <div class="yield-bar" aria-label="40 段中 36 段首过，3 段重试通过，1 段待人工确认">
-          <div class="yb pass" style="width: 90%">36 段 · 自动通过</div>
-          <div class="yb retried" style="width: 7.5%" title="3 段重试通过">3</div>
-          <div class="yb review" style="width: 2.5%" title="1 段待确认">1</div>
+        <div
+          class="yield-bar"
+          role="img"
+          :aria-label="`示意：${EXAMPLE.total} 段中 ${EXAMPLE.pass} 段首次通过，${EXAMPLE.retried} 段重试后通过，${EXAMPLE.review} 段待人工确认`"
+        >
+          <div class="yb pass" :style="{ width: pct(EXAMPLE.pass) }">{{ EXAMPLE.pass }} 段 · 自动通过</div>
+          <div class="yb retried" :style="{ width: pct(EXAMPLE.retried) }" :title="`${EXAMPLE.retried} 段重试通过`">{{ EXAMPLE.retried }}</div>
+          <div class="yb review" :style="{ width: pct(EXAMPLE.review) }" :title="`${EXAMPLE.review} 段待确认`">{{ EXAMPLE.review }}</div>
         </div>
         <div class="row small muted yield-legend">
-          <span><i class="yd pass" />通过：36 段（免听）</span>
-          <span><i class="yd retried" />换种子重试后通过：3 段（自动择优）</span>
-          <span><i class="yd review" />待确认：1 段（进入「只看需要试听的」）</span>
+          <span><i class="yd pass" />首次通过：{{ EXAMPLE.pass }} 段</span>
+          <span><i class="yd retried" />换种子重试后通过：{{ EXAMPLE.retried }} 段（自动择优）</span>
+          <span><i class="yd review" />待确认：{{ EXAMPLE.review }} 段（进入「只看需要试听的」）</span>
         </div>
       </div>
     </div>
@@ -152,6 +171,13 @@ import { QC_LAYERS } from '../../data/architectureData'
 .retry-path { stroke: var(--t-coral); stroke-width: 1.7; stroke-dasharray: 5 4; }
 .retry-pill { fill: var(--t-coral-soft); stroke: var(--t-coral-bd); stroke-width: 1.2; }
 .retry-text { font-size: 11px; font-weight: 600; fill: var(--t-coral); }
+.retry-off .retry-path { stroke: var(--faint); }
+.retry-off .retry-pill { fill: var(--surface-2); stroke: var(--border); }
+.retry-off .retry-text { fill: var(--muted); }
+.example-tag {
+  padding: 0 8px; border-radius: 999px; line-height: 20px;
+  background: var(--surface); border: 1px dashed var(--border-strong); color: var(--muted);
+}
 
 .yield-box {
   background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-s);
@@ -189,12 +215,6 @@ import { QC_LAYERS } from '../../data/architectureData'
   padding: 10px 12px; display: flex; flex-direction: column; gap: 4px;
 }
 .qc-code { padding-top: 4px; }
-
-.tone-pine { --tone-fg: var(--t-pine); --tone-soft: var(--t-pine-soft); --tone-bd: var(--t-pine-bd); }
-.tone-amber { --tone-fg: var(--t-amber); --tone-soft: var(--t-amber-soft); --tone-bd: var(--t-amber-bd); }
-.tone-indigo { --tone-fg: var(--t-indigo); --tone-soft: var(--t-indigo-soft); --tone-bd: var(--t-indigo-bd); }
-.tone-coral { --tone-fg: var(--t-coral); --tone-soft: var(--t-coral-soft); --tone-bd: var(--t-coral-bd); }
-.tone-plum { --tone-fg: var(--t-plum); --tone-soft: var(--t-plum-soft); --tone-bd: var(--t-plum-bd); }
 
 @media (max-width: 760px) {
   .qc-diagram, .qc-card { padding: 16px; }
