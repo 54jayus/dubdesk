@@ -9,199 +9,110 @@ const showJson = ref(false)
 const scenario = computed(() => TEXT_DEMO_SCENARIOS[subject.value])
 const stages = computed(() => scenario.value.stages[mode.value])
 const jsonText = computed(() => scenario.value.jsonPreview[mode.value])
+
+const SUBJECTS = [
+  { id: 'electrical', label: '电学' },
+  { id: 'math', label: '数学' },
+] as const
+const MODES = [
+  { id: 'conservative', label: '保守' },
+  { id: 'natural', label: '自然口语' },
+] as const
 </script>
 
 <template>
-  <div class="card demo-card stack">
-    <!-- 顶部交互切换栏 -->
-    <div class="demo-controls">
-      <div class="control-group">
-        <span class="small muted">内容领域：</span>
-        <div class="seg-group" role="group" aria-label="切换内容领域">
-          <button type="button" :class="{ on: subject === 'electrical' }" @click="subject = 'electrical'">
-            电学（∥ 读「并」）
-          </button>
-          <button type="button" :class="{ on: subject === 'math' }" @click="subject = 'math'">
-            数学（∥ 读「平行于」）
-          </button>
-        </div>
+  <div class="card demo">
+    <div class="controls">
+      <div class="seg-ctl" role="group" aria-label="内容领域">
+        <button v-for="s in SUBJECTS" :key="s.id" type="button" :class="{ on: subject === s.id }" :aria-pressed="subject === s.id" @click="subject = s.id">
+          {{ s.label }}
+        </button>
       </div>
-
-      <div class="control-group">
-        <span class="small muted">处理模式：</span>
-        <div class="seg-group" role="group" aria-label="切换处理模式">
-          <button type="button" :class="{ on: mode === 'conservative' }" @click="mode = 'conservative'">
-            保守模式
-          </button>
-          <button type="button" :class="{ on: mode === 'natural' }" @click="mode = 'natural'">
-            自然口语模式
-          </button>
-        </div>
+      <div class="seg-ctl" role="group" aria-label="处理模式">
+        <button v-for="m in MODES" :key="m.id" type="button" :class="{ on: mode === m.id }" :aria-pressed="mode === m.id" @click="mode = m.id">
+          {{ m.label }}
+        </button>
       </div>
-
-      <div class="spacer" />
-
-      <button type="button" class="btn small ghost" @click="showJson = !showJson">
-        {{ showJson ? '隐藏片段协议 JSON' : '查看片段协议 JSON' }}
-      </button>
     </div>
 
-    <!-- 原始文稿输入条 -->
-    <div class="raw-box">
-      <div class="raw-head">
-        <span class="raw-badge">原始讲稿输入</span>
-        <span class="small muted">{{ scenario.subjectDiffHint }}</span>
-      </div>
-      <div class="raw-text mono">{{ scenario.raw }}</div>
+    <div class="raw">
+      <div class="raw-text">{{ scenario.raw }}</div>
+      <p class="small muted">{{ scenario.subjectDiffHint }}</p>
     </div>
 
-    <!-- 6 级可视化变形轨道 -->
-    <div class="pipe-grid">
-      <div v-for="(st, idx) in stages" :key="st.id" class="pipe-step" :class="`tone-${st.tone}`">
-        <div class="pipe-rail" aria-hidden="true">
-          <span class="pipe-dot mono">{{ st.step }}</span>
-          <span v-if="idx < stages.length - 1" class="pipe-line" />
-        </div>
-
-        <div class="pipe-body">
-          <div class="pipe-head">
-            <strong>{{ st.name }}</strong>
-            <span class="pipe-tag">{{ st.tag }}</span>
-          </div>
-
-          <div class="pipe-output">
+    <ol class="stages">
+      <li v-for="st in stages" :key="st.id">
+        <span class="num mono">{{ st.step }}</span>
+        <div class="body">
+          <div class="name">{{ st.name }}</div>
+          <div class="out">
             <template v-if="st.tokens?.length">
-              <span v-for="(tk, ti) in st.tokens" :key="ti" :class="['tok', `tok-${tk.kind}`]">
-                {{ tk.text }}
-              </span>
+              <span v-for="(tk, ti) in st.tokens" :key="ti" :class="['tok', `tok-${tk.kind}`]">{{ tk.text }}</span>
             </template>
             <template v-else>{{ st.after }}</template>
           </div>
-
-          <p class="pipe-note small muted">{{ st.note }}</p>
+          <p class="small muted">{{ st.note }}</p>
         </div>
-      </div>
+      </li>
+    </ol>
+
+    <div class="foot small muted">
+      <span class="legend"><span class="tok tok-dict">词典</span><span class="tok tok-rule">规则</span><span class="tok tok-pinyin">多音字</span><span class="tok tok-meta">语气停顿</span></span>
+      <button type="button" class="btn small ghost" :aria-expanded="showJson" @click="showJson = !showJson">
+        {{ showJson ? '收起片段数据' : '看片段数据' }}
+      </button>
     </div>
 
-    <!-- 图例说明 + 优先级提示 -->
-    <div class="legend-bar small">
-      <span class="legend-item"><i class="sw sw-strip" />结构剥离（入时间轴）</span>
-      <span class="legend-item"><i class="sw sw-dict" />人工词典替换（最高优先）</span>
-      <span class="legend-item"><i class="sw sw-rule" />学科规则 / wetext</span>
-      <span class="legend-item"><i class="sw sw-pinyin" />多音字锁定</span>
-      <span class="legend-item"><i class="sw sw-meta" />韵律控制元数据</span>
-      <span class="spacer" />
-      <span class="muted">优先级：<strong>人工词典 &gt; 学科规则 &gt; LLM 判断</strong></span>
+    <div v-if="showJson" class="json">
+      <p class="small muted">最终交给编辑页和生成队列的片段（<code>SegmentDraft</code>）</p>
+      <pre class="mono">{{ jsonText }}</pre>
     </div>
-
-    <!-- 可展开的结构化片段 JSON 协议 -->
-    <Transition name="fade">
-      <div v-if="showJson" class="json-box">
-        <div class="small muted json-head">
-          <span>输出到工作台与合成队列的统一片段结构（<code>SegmentDraft</code>）</span>
-          <span class="mono">{{ subject }} · {{ mode }}</span>
-        </div>
-        <pre class="mono">{{ jsonText }}</pre>
-      </div>
-    </Transition>
   </div>
 </template>
 
 <style scoped>
-.demo-card { padding: 22px 24px; }
-.demo-controls { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
-.control-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.demo { padding: 20px 24px; display: flex; flex-direction: column; gap: 18px; }
 
-.seg-group {
-  display: inline-flex; background: var(--surface-2); border: 1px solid var(--border);
-  border-radius: 999px; padding: 2px; gap: 2px;
+.controls { display: flex; gap: 12px; flex-wrap: wrap; }
+.seg-ctl { display: inline-flex; gap: 2px; padding: 3px; background: var(--surface-2); border-radius: 999px; }
+.seg-ctl button {
+  border: none; background: none; padding: 4px 14px; border-radius: 999px; cursor: pointer;
+  color: var(--muted); font-size: 13px; transition: background 0.2s, color 0.2s;
 }
-.seg-group button {
-  border: none; background: transparent; padding: 4px 12px; border-radius: 999px;
-  font-size: 12.5px; color: var(--muted); cursor: pointer; transition: background 0.15s, color 0.15s;
-}
-.seg-group button:hover { color: var(--text); }
-.seg-group button.on { background: var(--ink); color: var(--ink-contrast); }
+.seg-ctl button.on { background: var(--surface); color: var(--text); box-shadow: var(--shadow), 0 0 0 1px var(--border); }
 
-.raw-box {
-  background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-s);
-  padding: 12px 16px; display: flex; flex-direction: column; gap: 6px;
-}
-.raw-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.raw-badge {
-  font-size: 11.5px; font-weight: 600; padding: 1px 8px; border-radius: 999px;
-  background: var(--ink); color: var(--ink-contrast);
-}
-.raw-text { font-size: 14px; color: var(--text); word-break: break-all; }
+.raw { display: flex; flex-direction: column; gap: 4px; }
+.raw-text { font-family: var(--font-serif); font-size: 17px; line-height: 1.6; }
+.raw p { margin: 0; }
 
-.pipe-grid { display: flex; flex-direction: column; gap: 0; }
-.pipe-step { display: grid; grid-template-columns: 36px 1fr; gap: 14px; }
-.pipe-rail { display: flex; flex-direction: column; align-items: center; }
-.pipe-dot {
-  width: 28px; height: 28px; border-radius: 50%; flex: none;
-  display: flex; align-items: center; justify-content: center;
-  font-size: 11px; font-weight: 600;
-  background: var(--tone-soft); color: var(--tone-fg); border: 1.5px solid var(--tone-bd);
-}
-.pipe-line { width: 2px; flex: 1; min-height: 18px; background: var(--border); margin: 3px 0; }
+.stages { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--border); }
+.stages li { display: grid; grid-template-columns: 28px 1fr; gap: 8px; padding: 14px 0; border-bottom: 1px solid var(--border); }
+.num { font-size: 12px; color: var(--faint); padding-top: 1px; }
+.body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.name { font-weight: 600; font-size: 13.5px; }
+.out { font-size: 14px; line-height: 1.9; word-break: break-word; }
+.body p { margin: 0; }
 
-.pipe-body { padding: 2px 0 18px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.pipe-step:last-child .pipe-body { padding-bottom: 2px; }
-.pipe-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.pipe-tag {
-  font-size: 11.5px; padding: 0 8px; line-height: 20px; border-radius: 999px;
-  background: var(--tone-soft); color: var(--tone-fg); border: 1px solid var(--tone-bd);
-}
-.pipe-output {
-  background: var(--surface); border: 1px solid var(--border); border-left: 3px solid var(--tone-fg);
-  border-radius: var(--radius-s); padding: 8px 12px; font-size: 13.5px; line-height: 1.75;
-  display: flex; flex-wrap: wrap; align-items: center; gap: 4px;
-}
-.pipe-note { margin: 0; }
-
-.tok { border-radius: 4px; }
-.tok-plain { color: var(--text); }
-.tok-strip {
-  background: var(--t-pine-soft); color: var(--t-pine); border: 1px dashed var(--t-pine-bd);
-  padding: 0 6px; font-size: 12px; font-family: var(--font-mono); margin-right: 4px;
-}
-.tok-dict {
-  background: var(--t-amber-soft); color: var(--t-amber); border: 1px solid var(--t-amber-bd);
-  padding: 0 6px; font-weight: 600; font-family: var(--font-mono); font-size: 12.5px;
-}
-.tok-rule {
-  background-image: linear-gradient(transparent 58%, var(--hl-warn) 58%, var(--hl-warn) 94%, transparent 94%);
-  padding: 0 3px; font-weight: 500;
-}
-.tok-pinyin {
-  background: var(--t-indigo-soft); color: var(--t-indigo); border: 1px solid var(--t-indigo-bd);
-  padding: 0 6px; font-weight: 500;
-}
+/* 标记沿用编辑页的高亮色 */
+.tok { border-radius: 3px; }
+.tok-strip { font-family: var(--font-mono); font-size: 12px; color: var(--faint); margin-right: 6px; }
+.tok-dict { background: var(--hl-info); padding: 1px 3px; }
+.tok-rule { background: linear-gradient(transparent 60%, var(--hl-warn) 60%, var(--hl-warn) 92%, transparent 92%); padding: 0 2px; }
+.tok-pinyin { color: var(--accent); text-decoration: underline dotted; text-underline-offset: 4px; }
 .tok-meta {
-  background: var(--surface-2); color: var(--muted); border: 1px solid var(--border);
-  padding: 0 7px; font-family: var(--font-mono); font-size: 12px;
+  font-family: var(--font-mono); font-size: 12px; color: var(--muted);
+  background: var(--surface-2); padding: 1px 6px; margin-right: 6px;
 }
 
-.legend-bar {
-  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
-  padding-top: 12px; border-top: 1px solid var(--border);
-}
-.legend-item { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
-.sw { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
-.sw-strip { background: var(--t-pine-soft); border: 1px solid var(--t-pine); }
-.sw-dict { background: var(--t-amber-soft); border: 1px solid var(--t-amber); }
-.sw-rule { background: var(--hl-warn); }
-.sw-pinyin { background: var(--t-indigo-soft); border: 1px solid var(--t-indigo); }
-.sw-meta { background: var(--surface-2); border: 1px solid var(--border-strong); }
+.foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.legend { display: inline-flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+.legend .tok { font-size: 12px; color: var(--text); }
+.legend .tok-meta { margin: 0; }
 
-.json-box {
-  background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-s);
-  padding: 12px 14px;
-}
-.json-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
-.json-box pre { margin: 0; font-size: 12.5px; line-height: 1.6; overflow-x: auto; color: var(--text); }
+.json p { margin: 0 0 6px; }
+.json pre { margin: 0; padding: 12px 14px; background: var(--surface-2); border-radius: var(--radius-s); font-size: 12.5px; line-height: 1.6; overflow-x: auto; }
 
 @media (max-width: 760px) {
-  .demo-card { padding: 16px; }
+  .demo { padding: 16px; }
 }
 </style>

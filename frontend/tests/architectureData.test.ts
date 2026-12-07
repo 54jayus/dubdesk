@@ -96,13 +96,13 @@ test('listed backend versions match requirements.txt', () => {
       .map((m) => [m[1]!.toLowerCase(), m[2]!]),
   )
   const byName: Record<string, string> = {
-    'Python 3.12 + FastAPI': 'fastapi',
+    FastAPI: 'fastapi',
     'Pydantic v2': 'pydantic',
-    'SQLAlchemy 2.0 + SQLite': 'sqlalchemy',
+    'SQLAlchemy 2.0': 'sqlalchemy',
     Uvicorn: 'uvicorn',
     'MCP Python SDK': 'mcp',
     httpx: 'httpx',
-    'WeTextProcessing (wetext)': 'wetext',
+    wetext: 'wetext',
     g2pM: 'g2pm',
     pypinyin: 'pypinyin',
     NumPy: 'numpy',
@@ -121,8 +121,8 @@ test('retry defaults match backend config, and the label follows settings', () =
   assert.equal(Number(cfg.match(/qc_max_retries: int = (\d+)/)?.[1]), DEFAULT_RETRY.qc_max_retries)
   assert.equal(cfg.match(/qc_auto_retry: bool = (\w+)/)?.[1], DEFAULT_RETRY.qc_auto_retry ? 'True' : 'False')
 
-  assert.match(retryLabel(null), /默认≤3 次/)
-  assert.match(retryLabel({ qc_auto_retry: true, qc_max_retries: 5 }), /≤5 次/)
+  assert.match(retryLabel(null), /最多 3 次（默认）/)
+  assert.match(retryLabel({ qc_auto_retry: true, qc_max_retries: 5 }), /最多 5 次/)
   assert.doesNotMatch(retryLabel({ qc_auto_retry: true, qc_max_retries: 5 }), /默认/)
   assert.match(retryLabel({ qc_auto_retry: false, qc_max_retries: 3 }, true), /已关闭/)
 })
