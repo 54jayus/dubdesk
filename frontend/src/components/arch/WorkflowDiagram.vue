@@ -39,7 +39,7 @@ const NODE_XS = [80, 240, 400, 560, 720, 880]
         <svg
           class="wf-svg"
           viewBox="0 0 960 170"
-          role="img"
+          role="group"
           aria-label="DubDesk 端到端配音工作流：文稿分页、文本预处理、片段校对、本地合成、三层质检、试听交付"
         >
           <defs>
@@ -92,6 +92,7 @@ const NODE_XS = [80, 240, 400, 560, 720, 880]
             role="button"
             tabindex="0"
             :aria-pressed="step.id === activeId"
+            :aria-label="`第 ${step.num} 步：${step.short}`"
             @click="activeId = step.id"
             @keydown.enter.prevent="activeId = step.id"
             @keydown.space.prevent="activeId = step.id"
@@ -239,6 +240,8 @@ const NODE_XS = [80, 240, 400, 560, 720, 880]
 .node-box { fill: var(--surface); stroke: var(--border-strong); stroke-width: 1.4; transition: fill 0.2s, stroke 0.2s; }
 .wf-node:hover .node-box { fill: var(--tone-soft); stroke: var(--tone-bd); }
 .wf-node.active .node-box { fill: var(--tone-soft); stroke: var(--tone-fg); stroke-width: 2; }
+/* 键盘焦点：放在选中态之后，保证选中的节点获得焦点时也能看出来 */
+.wf-node:focus-visible .node-box { stroke: var(--accent); stroke-width: 2.5; stroke-dasharray: 5 3; }
 .node-pill { fill: var(--tone-soft); stroke: var(--tone-bd); stroke-width: 1; }
 .wf-node.active .node-pill { fill: var(--tone-fg); stroke: var(--tone-fg); }
 .node-num { font-family: var(--font-mono); font-size: 10.5px; font-weight: 600; fill: var(--tone-fg); }

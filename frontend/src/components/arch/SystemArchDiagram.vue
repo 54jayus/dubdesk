@@ -187,7 +187,7 @@ const gpuSummary = computed(() => {
         <svg
           class="arch-svg"
           viewBox="0 0 960 560"
-          role="img"
+          role="group"
           aria-label="DubDesk 四层系统架构图：接入层、服务编排层、隔离推理层与存储交付层"
         >
           <defs>
@@ -259,6 +259,7 @@ const gpuSummary = computed(() => {
             role="button"
             tabindex="0"
             :aria-pressed="selectedId === rect.id"
+            :aria-label="`${ARCH_NODES[rect.id]!.title}（${ARCH_NODES[rect.id]!.subtitle}）${liveBadges[rect.id] ? '：' + liveBadges[rect.id]!.text : ''}`"
             @click="selectedId = rect.id"
             @keydown.enter.prevent="selectedId = rect.id"
             @keydown.space.prevent="selectedId = rect.id"
@@ -383,6 +384,8 @@ const gpuSummary = computed(() => {
 .anode-box { fill: var(--surface); stroke: var(--border-strong); stroke-width: 1.2; transition: fill 0.2s, stroke 0.2s; }
 .arch-node:hover .anode-box { fill: var(--tone-soft); stroke: var(--tone-bd); }
 .arch-node.active .anode-box { fill: var(--tone-soft); stroke: var(--tone-fg); stroke-width: 2; }
+/* 键盘焦点：放在选中态之后，保证选中的节点获得焦点时也能看出来 */
+.arch-node:focus-visible .anode-box { stroke: var(--accent); stroke-width: 2.5; stroke-dasharray: 5 3; }
 .anode-bar { fill: var(--tone-fg); opacity: 0.75; }
 .arch-node.active .anode-bar { opacity: 1; }
 .anode-title { font-size: 13px; font-weight: 600; fill: var(--text); }
