@@ -134,6 +134,20 @@ onBeforeUnmount(() => {
             <div v-if="!health.ffmpeg" class="st bad">缺少 ffmpeg</div>
           </template>
         </div>
+        <router-link
+          to="/architecture"
+          class="foot-link small"
+          :class="{ on: route.name === 'architecture' }"
+          title="查看 DubDesk 工作流、系统架构与技术框架"
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="2" width="4.5" height="4.5" rx="1" />
+            <rect x="9.5" y="2" width="4.5" height="4.5" rx="1" />
+            <rect x="5.75" y="9.5" width="4.5" height="4.5" rx="1" />
+            <path d="M4.25 6.5V8h7.5V6.5M8 8v1.5" />
+          </svg>
+          <span>原理与架构</span>
+        </router-link>
         <div class="row tools">
           <select v-model="theme" class="theme" aria-label="外观">
             <option v-for="t in THEMES" :key="t.id" :value="t.id">{{ t.label }}</option>
@@ -165,7 +179,14 @@ nav { display: flex; flex-direction: column; gap: 2px; margin-top: 40px; positio
 nav a { font-family: var(--font-serif); font-size: 17px; color: var(--muted); padding: 5px 0; position: relative; }
 nav a:hover { color: var(--text); text-decoration: none; }
 nav a.on { color: var(--text); }
-.foot { margin-top: auto; display: flex; flex-direction: column; gap: 12px; }
+.foot { margin-top: auto; display: flex; flex-direction: column; gap: 10px; }
+.foot-link {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 8px; margin: 0 -8px; border-radius: var(--radius-s);
+  color: var(--muted); transition: background 0.15s, color 0.15s;
+}
+.foot-link:hover { background: var(--surface-2); color: var(--text); text-decoration: none; }
+.foot-link.on { background: var(--accent-soft); color: var(--accent); font-weight: 500; }
 .status { display: flex; flex-direction: column; gap: 4px; }
 .st { color: var(--muted); display: flex; align-items: center; gap: 6px; }
 .st::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--faint); flex: none; }
@@ -190,7 +211,8 @@ nav a.on { color: var(--text); }
   .brand-wrap { grid-area: brand; display: flex; align-items: baseline; gap: 8px; }
   .brand { font-size: 20px; }
   .tagline, .status { display: none; }
-  .foot { grid-area: foot; margin: 0; flex-direction: row; align-items: center; }
+  .foot { grid-area: foot; margin: 0; flex-direction: row; align-items: center; gap: 4px; }
+  .foot-link { margin: 0; padding: 3px 7px; white-space: nowrap; }
   nav {
     grid-area: nav; flex-direction: row; margin: 0; gap: 18px;
     overflow-x: auto; overflow-y: hidden; scrollbar-width: none; padding-bottom: 8px;

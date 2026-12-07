@@ -13,6 +13,7 @@ export const router = createRouter({
     { path: '/dictionary', name: 'dictionary', component: () => import('./pages/DictionaryPage.vue') },
     { path: '/settings', name: 'settings', component: () => import('./pages/SettingsPage.vue') },
     { path: '/system', name: 'system', component: () => import('./pages/SystemPage.vue') },
+    { path: '/architecture', name: 'architecture', component: () => import('./pages/ArchitecturePage.vue') },
   ],
 })
 
