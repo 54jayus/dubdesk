@@ -77,16 +77,9 @@ def upload_reference(
 ) -> VoiceReference:
     settings = get_settings()
     voice = _get_voice(session, voice_id)
-    ext = Path(file.filename or "").suffix.lower()
-    if ext not in ALLOWED_EXT:
-        raise HTTPException(400, f"不支持的音频格式 {ext or '(无扩展名)'}，支持：{' '.join(sorted(ALLOWED_EXT))}")
-
+    ext = check_ext(file.filename or "")
     limit = settings.max_upload_mb * 1024 * 1024
-    rel = Path("voices") / f"v{voice_id}" / f"{uuid.uuid4().hex[:12]}.wav"
-    dst = settings.storage_dir / rel
-    dst.parent.mkdir(parents=True, exist_ok=True)
-
-    with tempfile.TemporaryDirectory(dir=settings.storage_dir / "tmp") as td:
+    with tempfile.TemporaryDirectory(dir=_tmp_dir()) as td:
         src = Path(td) / f"upload{ext}"
         size = 0
         with src.open("wb") as f:
@@ -95,10 +88,35 @@ def upload_reference(
                 if size > limit:
                     raise HTTPException(413, f"文件超过 {settings.max_upload_mb} MB")
                 f.write(chunk)
-        try:
-            ffmpeg.to_wav(src, dst)
-        except ffmpeg.FFmpegError as e:
-            raise HTTPException(400, f"无法解析音频：{e}") from e
+        return save_reference(session, voice, src, transcript, style, is_default)
+
+
+def _tmp_dir() -> Path:
+    d = get_settings().storage_dir / "tmp"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def check_ext(filename: str) -> str:
+    ext = Path(filename).suffix.lower()
+    if ext not in ALLOWED_EXT:
+        raise HTTPException(400, f"不支持的音频格式 {ext or '(无扩展名)'}，支持：{' '.join(sorted(ALLOWED_EXT))}")
+    return ext
+
+
+def save_reference(
+    session: Session, voice: Voice, src: Path, transcript: str = "", style: str = "explanation",
+    is_default: bool = False,
+) -> VoiceReference:
+    """把一个音频文件转成 wav 存为参考录音，检查时长、削波、静音等并给出提醒。网页上传和 MCP 共用。"""
+    settings = get_settings()
+    rel = Path("voices") / f"v{voice.id}" / f"{uuid.uuid4().hex[:12]}.wav"
+    dst = settings.storage_dir / rel
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        ffmpeg.to_wav(src, dst)
+    except ffmpeg.FFmpegError as e:
+        raise HTTPException(400, f"无法解析音频：{e}") from e
 
     audio, sr = processing.read_mono(dst)
     info = processing.analyze(audio, sr)
@@ -124,10 +142,10 @@ def upload_reference(
             r.is_default = False
         is_default = True
     ref = VoiceReference(
-        voice_id=voice.id, audio_path=rel.as_posix(), transcript=transcript.strip(), style=style,
+        audio_path=rel.as_posix(), transcript=transcript.strip(), style=style,
         duration=info.duration, sample_rate=sr, is_default=is_default, warnings=warnings,
     )
-    session.add(ref)
+    voice.references.append(ref)  # 经关系添加，调用方手里的 voice.references 随即包含新片段
     session.commit()
     session.refresh(ref)
     return ref

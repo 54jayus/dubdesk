@@ -12,6 +12,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import functools
 import json
 import logging
@@ -39,11 +41,12 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
 from app.api import projects as projects_api
+from app.api import voices as voices_api
 from app.core.config import APP_VERSION, get_settings
 from app.core.db import session_scope
 from app.mcp_tools.guide import GUIDE, INSTRUCTIONS
 from app.models import Job, Project, PronunciationEntry, Segment, Voice
-from app.schemas import ProjectIn, ProjectPatch, Pronunciation, SegmentDraft, SegmentPatch
+from app.schemas import ProjectIn, ProjectPatch, Pronunciation, SegmentDraft, SegmentPatch, VoiceIn
 from app.services import app_settings
 from app.services import export as export_service
 from app.services.dictionary import check_entry, load_dictionary
@@ -219,6 +222,22 @@ def _drafts(
 
 
 # ---- 工具 -----------------------------------------------------------------
+def _reference_brief(r: Any) -> dict[str, Any]:
+    return {"id": r.id, "style": r.style, "transcript": r.transcript, "duration": round(r.duration, 1),
+            "sample_rate": r.sample_rate, "is_default": r.is_default, "warnings": list(r.warnings or [])}
+
+
+def _voice_brief(v: Voice, refs: bool = True) -> dict[str, Any]:
+    out: dict[str, Any] = {"id": v.id, "name": v.name, "description": v.description,
+                           "default_speed": v.default_speed, "reference_count": len(v.references),
+                           "reference_styles": sorted({r.style for r in v.references})}
+    if refs:
+        out["references"] = [_reference_brief(r) for r in v.references]
+    if not v.references:
+        out["note"] = "还没有参考录音，不能用于生成：用 add_voice_reference 添加"
+    return out
+
+
 def _register_tools(srv: MCPServer) -> None:
     ro = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False)
     rw = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False)
@@ -387,11 +406,94 @@ def _register_tools(srv: MCPServer) -> None:
         """列出可用音色：编号、名称、参考录音的风格。"""
         with session_scope() as s:
             voices = s.scalars(select(Voice).order_by(Voice.id)).all()
-            return [
-                {"id": v.id, "name": v.name, "description": v.description, "default_speed": v.default_speed,
-                 "reference_styles": sorted({r.style for r in v.references})}
-                for v in voices
-            ]
+            return [_voice_brief(v, refs=False) for v in voices]
+
+    @srv.tool(title="新建音色", annotations=rw)
+    @_logged
+    def create_voice(
+        name: Annotated[str, Field(min_length=1, max_length=100)],
+        consent_note: Annotated[str, Field(min_length=2, max_length=500, description=(
+            "声音主人的授权说明：谁、何时、同意用于什么。必须由用户提供，不要自己编写；用户没说就先问"))],
+        description: Annotated[str, Field(max_length=500)] = "",
+        default_speed: Annotated[float, Field(ge=0.5, le=2.0)] = 1.0,
+    ) -> dict[str, Any]:
+        """新建一个克隆音色（还没有参考录音）。接着用 add_voice_reference 上传参考录音，至少一段才能用于生成。"""
+        with session_scope() as s:
+            if s.scalars(select(Voice).where(Voice.name == name.strip())).first():
+                raise ToolError(f"已有同名音色「{name.strip()}」，用 list_voices 查看编号；确实要新建请换个名字")
+            v = voices_api.create_voice(
+                VoiceIn(name=name.strip(), description=description, default_speed=default_speed,
+                        consent_note=consent_note.strip()), s)
+            return _voice_brief(v)
+
+    @srv.tool(title="添加参考录音", annotations=rw)
+    @_logged
+    def add_voice_reference(
+        voice_id: int,
+        transcript: Annotated[str, Field(max_length=1000, description="录音的逐字稿；不填会影响部分模型的克隆效果")] = "",
+        style: Annotated[Style, Field(description="这段录音的说话风格，生成时按片段风格挑参考录音")] = "explanation",
+        is_default: Annotated[bool, Field(description="设为默认参考录音（音色的第一段自动成为默认）")] = False,
+        server_path: Annotated[str | None, Field(description=(
+            "DubDesk 服务器上的音频文件绝对路径。你和 DubDesk 在同一台电脑上时用这个"))] = None,
+        audio_base64: Annotated[str | None, Field(description=(
+            "音频文件内容的 base64，须同时给 filename。只适合几十 KB 的小文件（内容要经过你的上下文）；"
+            "大文件在另一台机器上时改用 get_reference_upload_url"))] = None,
+        filename: Annotated[str | None, Field(description="配合 audio_base64，用来判断格式，如 ref.mp3")] = None,
+    ) -> dict[str, Any]:
+        """给音色添加一段参考录音（wav/mp3/flac/m4a/ogg，3–30 秒，建议 8–15 秒干净人声）。
+
+        音频二选一：server_path（服务器上的文件）或 audio_base64 + filename。
+        文件在你这边且较大时，先用 get_reference_upload_url 拿上传地址，再用 curl 上传。
+        返回时长、采样率和质量提醒（削波、静音过多、太长等），有提醒时转告用户。"""
+        if (server_path is None) == (audio_base64 is None):
+            raise ToolError("server_path 和 audio_base64 要给且只给一个；大文件在另一台机器上时用 get_reference_upload_url")
+        limit = get_settings().max_upload_mb * 1024 * 1024
+        with session_scope() as s:
+            voice = voices_api._get_voice(s, voice_id)
+            if server_path is not None:
+                src = Path(server_path).expanduser()
+                if not src.is_absolute():
+                    raise ToolError("server_path 须是绝对路径")
+                voices_api.check_ext(src.name)
+                if not src.is_file():
+                    raise ToolError(f"服务器上找不到文件 {src}（DubDesk 和你不在同一台电脑时改用 get_reference_upload_url）")
+                if src.stat().st_size > limit:
+                    raise ToolError(f"文件超过 {get_settings().max_upload_mb} MB")
+                ref = voices_api.save_reference(s, voice, src, transcript, style, is_default)
+            else:
+                ext = voices_api.check_ext(filename or "")
+                try:
+                    data = base64.b64decode(re.sub(r"^data:[^,]*,", "", audio_base64.strip()), validate=True)
+                except (binascii.Error, ValueError) as e:
+                    raise ToolError(f"audio_base64 不是有效的 base64：{e}") from e
+                if len(data) > limit:
+                    raise ToolError(f"文件超过 {get_settings().max_upload_mb} MB")
+                with tempfile.TemporaryDirectory(dir=voices_api._tmp_dir()) as td:
+                    src = Path(td) / f"upload{ext}"
+                    src.write_bytes(data)
+                    ref = voices_api.save_reference(s, voice, src, transcript, style, is_default)
+            return {"voice": _voice_brief(voice), "added": _reference_brief(ref)}
+
+    @srv.tool(title="获取参考录音上传地址", annotations=rw)
+    @_logged
+    def get_reference_upload_url(
+        voice_id: int,
+        ctx: Context,
+        transcript: Annotated[str, Field(max_length=1000, description="录音的逐字稿")] = "",
+        style: Style = "explanation",
+        is_default: bool = False,
+    ) -> dict[str, Any]:
+        """音频文件在你这边（不在 DubDesk 服务器上）时用：返回一次性上传地址，用 curl 以 multipart 字段 file 上传。
+
+        地址带随机密钥，不需要令牌，1 小时内有效、只能用一次；上传成功后响应里就是 add_voice_reference 的结果。"""
+        with session_scope() as s:
+            voices_api._get_voice(s, voice_id)
+        key = uploads.create(voice_id, transcript, style, is_default)
+        host = (ctx.headers or {}).get("host")
+        url = f"http://{host}{UPLOADS_PATH}/{key}" if host else f"{UPLOADS_PATH}/{key}"
+        return {"upload_url": url, "expires_in_minutes": UPLOADS_TTL_MINUTES,
+                "example": f'curl -F "file=@参考录音.wav" {url}',
+                "max_mb": get_settings().max_upload_mb}
 
     @srv.tool(title="设置文稿", annotations=rw)
     @_logged
@@ -640,6 +742,77 @@ def _serve_export(request: Request) -> Response:
 
 def exports_route() -> Route:
     return Route(EXPORTS_PATH + "/{name}", endpoint=_serve_export, methods=["GET"])
+
+
+# ---- 参考录音上传（get_reference_upload_url 生成） ---------------------------------
+# 和下载一样是一次性能力链接：AI 在另一台机器上、文件太大不适合 base64 时，用 curl 直接传文件。
+UPLOADS_PATH = "/mcp/uploads"
+UPLOADS_TTL_MINUTES = 60
+
+
+class _PendingUploads:
+    def __init__(self) -> None:
+        self._items: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._lock = threading.Lock()
+
+    def create(self, voice_id: int, transcript: str, style: str, is_default: bool) -> str:
+        key = secrets.token_hex(16)
+        now = time.time()
+        with self._lock:
+            self._items = {k: v for k, v in self._items.items() if v[0] > now}
+            self._items[key] = (now + UPLOADS_TTL_MINUTES * 60, {
+                "voice_id": voice_id, "transcript": transcript, "style": style, "is_default": is_default})
+        return key
+
+    def take(self, key: str) -> dict[str, Any] | None:
+        with self._lock:
+            item = self._items.pop(key, None)
+        return item[1] if item and item[0] > time.time() else None
+
+
+uploads = _PendingUploads()
+
+
+async def _receive_upload(request: Request) -> Response:
+    key = request.path_params.get("key", "")
+    if not re.fullmatch(r"[0-9a-f]{32}", key) or not token_cache.get()[0]:
+        return JSONResponse({"error": "上传地址无效或已过期，重新调用 get_reference_upload_url"}, status_code=404)
+    limit = get_settings().max_upload_mb * 1024 * 1024
+    if int(request.headers.get("content-length") or 0) > limit + 64 * 1024:
+        return JSONResponse({"error": f"文件超过 {get_settings().max_upload_mb} MB"}, status_code=413)
+    params = uploads.take(key)  # 先占用：同一地址只能用一次，失败也要重新申请
+    if params is None:
+        return JSONResponse({"error": "上传地址无效、已用过或已过期，重新调用 get_reference_upload_url"}, status_code=404)
+    try:
+        async with request.form(max_files=1, max_fields=5) as form:
+            file = form.get("file")
+            if file is None or isinstance(file, str):
+                return JSONResponse({"error": '缺少文件：用 multipart 字段 file 上传，如 curl -F "file=@ref.wav" 地址'},
+                                    status_code=400)
+            ext = voices_api.check_ext(file.filename or "")
+            with tempfile.TemporaryDirectory(dir=voices_api._tmp_dir()) as td:
+                src = Path(td) / f"upload{ext}"
+                size = 0
+                with src.open("wb") as f:
+                    while chunk := await file.read(1024 * 1024):
+                        size += len(chunk)
+                        if size > limit:
+                            raise HTTPException(413, f"文件超过 {get_settings().max_upload_mb} MB")
+                        f.write(chunk)
+                with session_scope() as s:
+                    voice = voices_api._get_voice(s, params["voice_id"])
+                    ref = voices_api.save_reference(s, voice, src, params["transcript"], params["style"],
+                                                    params["is_default"])
+                    out = {"voice": _voice_brief(voice), "added": _reference_brief(ref)}
+    except HTTPException as e:
+        call_log.add("reference_upload", False, str(e.detail))
+        return JSONResponse({"error": str(e.detail)}, status_code=e.status_code)
+    call_log.add("reference_upload", True, "")
+    return JSONResponse(out, status_code=201)
+
+
+def uploads_route() -> Route:
+    return Route(UPLOADS_PATH + "/{key}", endpoint=_receive_upload, methods=["POST"])
 
 
 def snippet_for(client: str, url: str, token: str) -> dict[str, Any]:

@@ -12,6 +12,8 @@ GUIDE: dict[str, str] = {
 - 文稿（project）：一篇要配音的文字，含原文 original_text 和若干片段（segment）。
 - 片段：一次合成的单位。source_text 是你写的原文，text 是系统规范化后实际朗读的文本（数字、公式、单位已转成读法）。
 - 音色（voice）：克隆的说话人，含多段参考录音，按风格（讲解、提问、强调……）挑选参考片段。
+  新建音色用 create_voice（授权说明 consent_note 须由用户提供），再用 add_voice_reference 加参考录音：
+  文件在 DubDesk 服务器上传 server_path；在你这边就用 get_reference_upload_url 拿一次性地址，curl 上传；只有很小的文件才用 audio_base64。
 - 生成（generate）：GPU 串行合成，带自动质检（音频指标 + ASR 回检 + 多音字等风险提示）。
 - 网页地址与 MCP 同一个服务；你写回的分段会立即出现在网页的文稿编辑页，用户可撤销整体替换。""",
     "preprocess": """# 分段预处理规则（set_segments）

@@ -21,8 +21,8 @@ def _rpc(client, method: str, params: dict | None = None, token: str | None = No
     return client.post("/mcp", json=body, headers=h)
 
 
-def _call(client, name: str, **arguments):
-    r = _rpc(client, "tools/call", {"name": name, "arguments": arguments})
+def _call(client, tool: str, /, **arguments):
+    r = _rpc(client, "tools/call", {"name": tool, "arguments": arguments})
     assert r.status_code == 200, r.text
     result = r.json()["result"]
     text = result["content"][0]["text"]
@@ -221,3 +221,65 @@ def test_export_package(client):
     for _ in range(3):
         _call(client, "export_package", project_id=project["id"], allow_stale=True)
     assert len(list((get_settings().storage_dir / "exports").glob(f"p{project['id']}_*.zip"))) <= 3
+
+
+def test_voice_tools(client, tmp_path):
+    """AI 新建音色并添加参考录音：服务器路径、base64、一次性上传地址三种方式。"""
+    import base64
+
+    from tests.conftest import make_wav
+
+    # 授权说明必填，不能让 AI 跳过
+    err, msg = _call(client, "create_voice", name="李老师")
+    assert err
+    err, v = _call(client, "create_voice", name="李老师", consent_note="李老师本人 2026-12 书面同意用于课程配音")
+    assert not err and v["reference_count"] == 0 and "add_voice_reference" in v["note"]
+    vid = v["id"]
+    err, msg = _call(client, "create_voice", name="李老师", consent_note="重复")
+    assert err and "同名" in msg
+    assert client.get(f"/api/v1/voices/{vid}").json()["consent_note"].startswith("李老师本人")
+
+    # 服务器上的文件
+    f = tmp_path / "ref.wav"
+    f.write_bytes(make_wav(10))
+    err, out = _call(client, "add_voice_reference", voice_id=vid, server_path=str(f), transcript="同学们好")
+    assert not err, out
+    assert out["added"]["is_default"] and out["added"]["duration"] == 10.0 and out["voice"]["reference_count"] == 1
+    err, msg = _call(client, "add_voice_reference", voice_id=vid, server_path="ref.wav")
+    assert err and "绝对路径" in msg
+    err, msg = _call(client, "add_voice_reference", voice_id=vid, server_path=str(tmp_path / "missing.wav"))
+    assert err and "找不到" in msg
+    err, msg = _call(client, "add_voice_reference", voice_id=vid, server_path=str(tmp_path / "a.txt"))
+    assert err and "不支持的音频格式" in msg
+    # 两种来源都给或都不给
+    err, msg = _call(client, "add_voice_reference", voice_id=vid)
+    assert err and "只给一个" in msg
+
+    # base64
+    b64 = base64.b64encode(make_wav(4)).decode()
+    err, out = _call(client, "add_voice_reference", voice_id=vid, audio_base64=b64, filename="q.wav", style="question")
+    assert not err and out["added"]["style"] == "question" and not out["added"]["is_default"]
+    assert any("8–15" in w for w in out["added"]["warnings"])
+    err, msg = _call(client, "add_voice_reference", voice_id=vid, audio_base64="不是base64", filename="q.wav")
+    assert err and "base64" in msg
+    err, msg = _call(client, "add_voice_reference", voice_id=vid, audio_base64=base64.b64encode(make_wav(1)).decode(),
+                     filename="s.wav")
+    assert err and "太短" in msg
+
+    # 一次性上传地址：不需要令牌，只能用一次
+    err, up = _call(client, "get_reference_upload_url", voice_id=vid, style="emphasis", is_default=True)
+    assert not err and up["upload_url"].startswith("http://testserver/mcp/uploads/")
+    path = up["upload_url"].removeprefix("http://testserver")
+    r = client.post(path, files={"file": ("e.wav", make_wav(9), "audio/wav")})
+    assert r.status_code == 201, r.text
+    assert r.json()["added"]["is_default"] and r.json()["voice"]["reference_count"] == 3
+    assert client.post(path, files={"file": ("e.wav", make_wav(9), "audio/wav")}).status_code == 404
+    assert client.post("/mcp/uploads/" + "0" * 32, files={"file": ("e.wav", b"x", "audio/wav")}).status_code == 404
+    refs = client.get(f"/api/v1/voices/{vid}").json()["references"]
+    assert [r["is_default"] for r in refs] == [False, False, True]
+
+    r = _rpc(client, "tools/call", {"name": "list_voices", "arguments": {}}).json()["result"]
+    voices = r["structuredContent"]["result"]
+    assert voices[0]["reference_styles"] == ["emphasis", "explanation", "question"]
+    err, msg = _call(client, "get_reference_upload_url", voice_id=999)
+    assert err and "音色不存在" in msg
