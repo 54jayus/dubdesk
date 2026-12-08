@@ -35,6 +35,8 @@ npm run dev          # http://localhost:5173，/api 代理到 VITE_API_TARGET（
 npm run build        # 产物 frontend/dist，由服务端托管
 ```
 
+`scripts/start.ps1`（`start.sh`）启动时会检查前端代码，比 `frontend/dist` 新就自动执行 `npm run build`；改了页面后重启服务即可看到，也可以手动构建后直接刷新网页，不用重启。
+
 在另一台机器上开发客户端：`VITE_API_TARGET=http://<服务端IP>:8000 npm run dev`。
 
 ## API 协议
