@@ -18,6 +18,8 @@ export type ProjectListItem = S['ProjectListItem']
 export type Project = S['ProjectOut']
 export type ProjectIn = S['ProjectIn']
 export type ProjectPatch = S['ProjectPatch']
+export type Group = S['GroupOut']
+export type GroupSuggestion = S['GroupSuggestion']
 export type Segment = S['SegmentOut']
 export type SegmentPatch = S['SegmentPatch']
 export type SegmentAudio = S['SegmentAudioOut']
@@ -209,8 +211,18 @@ export const api = {
       req<PreprocessOut>('POST', '/text/preprocess', { text, mode, use_llm, subject }),
   },
 
+  groups: {
+    list: () => req<Group[]>('GET', '/groups'),
+    create: (name: string) => req<Group>('POST', '/groups', { name }),
+    rename: (id: number, name: string) => req<Group>('PATCH', `/groups/${id}`, { name }),
+    remove: (id: number) => req<void>('DELETE', `/groups/${id}`),
+    suggestions: () => req<GroupSuggestion[]>('GET', '/groups/suggestions'),
+  },
+
   projects: {
     list: () => req<ProjectListItem[]>('GET', '/projects'),
+    /** 批量移到项目（groupId 为 null 移出项目），返回更新后的项目列表 */
+    move: (project_ids: number[], group_id: number | null) => req<Group[]>('POST', '/projects/move', { project_ids, group_id }),
     get: (id: number) => req<Project>('GET', `/projects/${id}`),
     create: (body: ProjectIn) => req<Project>('POST', '/projects', body),
     update: (id: number, body: ProjectPatch) => req<Project>('PATCH', `/projects/${id}`, body),

@@ -40,13 +40,14 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
+from app.api import groups as groups_api
 from app.api import projects as projects_api
 from app.api import voices as voices_api
 from app.core.config import APP_VERSION, get_settings
 from app.core.db import session_scope
 from app.engines.base import DEFAULT_EMO_WEIGHT, EMOTION_KEYS
 from app.mcp_tools.guide import GUIDE, INSTRUCTIONS
-from app.models import Job, Project, PronunciationEntry, Segment, Voice
+from app.models import Job, Project, ProjectGroup, PronunciationEntry, Segment, Voice
 from app.schemas import ProjectIn, ProjectPatch, Pronunciation, SegmentDraft, SegmentPatch, VoiceIn
 from app.services import app_settings
 from app.services import export as export_service
@@ -180,7 +181,7 @@ def _segment_brief(session: Any, seg: Segment) -> dict[str, Any]:
 def _project_brief(session: Any, p: Project, include_text: bool = True) -> dict[str, Any]:
     out = projects_api._project_out(session, p)
     data: dict[str, Any] = {
-        "id": p.id, "title": p.title, "mode": p.mode, "subject": p.subject, "voice_id": p.voice_id,
+        "id": p.id, "title": p.title, "group_id": p.group_id, "mode": p.mode, "subject": p.subject, "voice_id": p.voice_id,
         "segment_count": len(p.segments), "qc_summary": out.qc_summary.model_dump(),
         "web_path": f"/projects/{p.id}",
     }
@@ -304,15 +305,47 @@ def _register_tools(srv: MCPServer) -> None:
 
     @srv.tool(title="列出文稿", annotations=ro)
     @_logged
-    def list_projects() -> list[dict[str, Any]]:
-        """列出全部文稿（最近修改的在前）：编号、标题、片段数、已生成数。"""
+    def list_projects(
+        group_id: Annotated[int | None, Field(description="只列这个项目里的文稿（项目编号用 list_groups 查看）")] = None,
+        ungrouped: Annotated[bool, Field(description="只列没归到任何项目的文稿")] = False,
+    ) -> list[dict[str, Any]]:
+        """列出文稿（最近修改的在前）：编号、标题、所属项目、片段数、已生成数。文稿多时先用 list_groups 找到项目再按项目列。"""
         with session_scope() as s:
+            names = {g.id: g.name for g in s.scalars(select(ProjectGroup)).all()}
             return [
-                {"id": x.id, "title": x.title, "subject": x.subject, "mode": x.mode,
+                {"id": x.id, "title": x.title, "group": names.get(x.group_id) if x.group_id else None,
+                 "group_id": x.group_id, "subject": x.subject, "mode": x.mode,
                  "segment_count": x.segment_count, "done_count": x.done_count,
                  "updated_at": x.updated_at.isoformat()}
-                for x in projects_api.list_projects(s)
+                for x in projects_api.list_projects(group_id=group_id, ungrouped=ungrouped, session=s)
             ]
+
+    @srv.tool(title="列出项目", annotations=ro)
+    @_logged
+    def list_groups() -> list[dict[str, Any]]:
+        """列出项目（文稿分组，如同一部剧的各集）：编号、名称、文稿篇数。"""
+        with session_scope() as s:
+            return [{"id": g.id, "name": g.name, "project_count": g.project_count} for g in groups_api.list_groups(s)]
+
+    @srv.tool(title="新建项目", annotations=rw)
+    @_logged
+    def create_group(name: Annotated[str, Field(min_length=1, max_length=100)]) -> dict[str, Any]:
+        """新建项目（文稿分组）。已有同名项目会报错，先用 list_groups 查看。"""
+        with session_scope() as s:
+            g = groups_api.create_group_named(s, name)
+            return {"id": g.id, "name": g.name}
+
+    @srv.tool(title="移动文稿到项目", annotations=rw)
+    @_logged
+    def move_projects(
+        project_ids: Annotated[list[int], Field(min_length=1, max_length=1000)],
+        group_id: Annotated[int | None, Field(description="目标项目编号；不填则移出项目（变为未分组）")] = None,
+    ) -> dict[str, Any]:
+        """把文稿归到项目里（只是整理，不改文稿内容，也不改它的修改时间）。"""
+        with session_scope() as s:
+            n = groups_api.move_projects(s, project_ids, group_id)
+            g = s.get(ProjectGroup, group_id) if group_id else None
+            return {"moved": n, "group": g.name if g else None}
 
     @srv.tool(title="查看文稿", annotations=ro)
     @_logged
@@ -332,12 +365,14 @@ def _register_tools(srv: MCPServer) -> None:
         subject: Annotated[Subject, Field(description="内容领域，决定 ∥、Ω 等符号的读法")] = "general",
         mode: Annotated[Mode, Field(description="conservative 逐字保留 / natural 允许口语化")] = "conservative",
         voice_id: Annotated[int | None, Field(description="音色编号，可用 list_voices 查看；可稍后在网页上选")] = None,
+        group_id: Annotated[int | None, Field(description="归到哪个项目（list_groups 查看，没有可先 create_group）")] = None,
     ) -> dict[str, Any]:
         """新建文稿，先按规则自动分段（可立即生成）。之后建议按 get_guide(preprocess) 的规则重新分段并用 set_segments 写回。"""
         with session_scope() as s:
             result = preprocess(text, mode, False, get_settings(), load_dictionary(s), subject=subject)
             drafts = [SegmentDraft(**seg.__dict__) for seg in result.segments]
-            body = ProjectIn(title=title, original_text=text, mode=mode, voice_id=voice_id, subject=subject, segments=drafts)
+            body = ProjectIn(title=title, original_text=text, mode=mode, voice_id=voice_id, subject=subject,
+                             group_id=group_id, segments=drafts)
             out = projects_api.create_project(body, s)
             return {"id": out.id, "title": out.title, "segment_count": len(out.segments), "web_path": f"/projects/{out.id}",
                     "warnings": result.warnings}

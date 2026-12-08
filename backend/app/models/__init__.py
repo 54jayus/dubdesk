@@ -46,6 +46,16 @@ class VoiceReference(Base):
     voice: Mapped[Voice] = relationship(back_populates="references")
 
 
+class ProjectGroup(Base):
+    """项目：把相关的文稿归在一起（如同一部剧的各集）。网页上叫「项目」，代码里 Project 指文稿。"""
+
+    __tablename__ = "project_groups"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(100), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class Project(Base):
     __tablename__ = "projects"
 
@@ -57,6 +67,10 @@ class Project(Base):
         ForeignKey("voices.id", ondelete="SET NULL"), nullable=True
     )
     engine_id: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    # 所属项目；删除项目时文稿保留，变为未分组
+    group_id: Mapped[int | None] = mapped_column(
+        ForeignKey("project_groups.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     # 学科决定 ∥、Ω 等符号的读法：general / math / electrical
     subject: Mapped[str] = mapped_column(String(20), default="general")
     # 整体替换分段前的快照（最近几次），用于撤销 AI 或重新预处理的改动

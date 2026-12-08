@@ -283,3 +283,23 @@ def test_voice_tools(client, tmp_path):
     assert voices[0]["reference_styles"] == ["emphasis", "explanation", "question"]
     err, msg = _call(client, "get_reference_upload_url", voice_id=999)
     assert err and "音色不存在" in msg
+
+
+def test_group_tools(client):
+    err, g = _call(client, "create_group", name="乐乐剧场")
+    assert not err
+    err, created = _call(client, "create_project", title="第 1 集", text="你好。", group_id=g["id"])
+    assert not err
+    other = client.post("/api/v1/projects", json={"title": "别的"}).json()
+    err, out = _call(client, "move_projects", project_ids=[other["id"]], group_id=g["id"])
+    assert not err and out == {"moved": 1, "group": "乐乐剧场"}
+    r = _rpc(client, "tools/call", {"name": "list_groups", "arguments": {}}).json()["result"]
+    assert r["structuredContent"]["result"] == [{"id": g["id"], "name": "乐乐剧场", "project_count": 2}]
+    r = _rpc(client, "tools/call", {"name": "list_projects", "arguments": {"group_id": g["id"]}}).json()["result"]
+    rows = r["structuredContent"]["result"]
+    assert {x["id"] for x in rows} == {created["id"], other["id"]} and rows[0]["group"] == "乐乐剧场"
+    _call(client, "move_projects", project_ids=[other["id"]])
+    r = _rpc(client, "tools/call", {"name": "list_projects", "arguments": {"ungrouped": True}}).json()["result"]
+    assert [x["id"] for x in r["structuredContent"]["result"]] == [other["id"]]
+    err, msg = _call(client, "create_group", name="乐乐剧场")
+    assert err and "同名" in msg

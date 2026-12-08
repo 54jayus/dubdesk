@@ -17,7 +17,7 @@ from app.core.auth import require_auth
 from app.core.config import get_settings
 from app.core.db import get_session
 from app.engines.registry import get_manager
-from app.models import Job, Project, Segment, SegmentAudio, Voice
+from app.models import Job, Project, ProjectGroup, Segment, SegmentAudio, Voice
 from app.schemas import (
     ExportFormat,
     GenerateIn,
@@ -146,9 +146,11 @@ def _project_out(session: Session, p: Project) -> ProjectOut:
     )
 
 
-def _validate_refs(session: Session, voice_id: int | None, engine_id: str | None) -> None:
+def _validate_refs(session: Session, voice_id: int | None, engine_id: str | None, group_id: int | None = None) -> None:
     if voice_id is not None and session.get(Voice, voice_id) is None:
         raise HTTPException(400, "音色不存在")
+    if group_id is not None and session.get(ProjectGroup, group_id) is None:
+        raise HTTPException(400, "项目不存在")
     if engine_id is not None and engine_id not in get_manager().ids():
         raise HTTPException(400, f"引擎未启用：{engine_id}")
 
@@ -167,17 +169,24 @@ def _make_segments(drafts: list[SegmentDraft]) -> list[Segment]:
 
 # ---- 文稿 -----------------------------------------------------------------
 @router.get("/projects", response_model=list[ProjectListItem])
-def list_projects(session: Session = Depends(get_session)) -> list[ProjectListItem]:
-    rows = session.scalars(select(Project).order_by(Project.updated_at.desc())).all()
-    return [_list_item(session, p) for p in rows]
+def list_projects(
+    group_id: int | None = None, ungrouped: bool = False, session: Session = Depends(get_session),
+) -> list[ProjectListItem]:
+    """全部文稿（最近修改的在前）；group_id 只列这个项目的，ungrouped=true 只列未分组的。"""
+    stmt = select(Project).order_by(Project.updated_at.desc())
+    if group_id is not None:
+        stmt = stmt.where(Project.group_id == group_id)
+    elif ungrouped:
+        stmt = stmt.where(Project.group_id.is_(None))
+    return [_list_item(session, p) for p in session.scalars(stmt).all()]
 
 
 @router.post("/projects", response_model=ProjectOut, status_code=201)
 def create_project(body: ProjectIn, session: Session = Depends(get_session)) -> ProjectOut:
-    _validate_refs(session, body.voice_id, body.engine_id)
+    _validate_refs(session, body.voice_id, body.engine_id, body.group_id)
     p = Project(
         title=body.title, original_text=body.original_text, mode=body.mode,
-        voice_id=body.voice_id, engine_id=body.engine_id, subject=body.subject,
+        voice_id=body.voice_id, engine_id=body.engine_id, subject=body.subject, group_id=body.group_id,
     )
     p.segments = _make_segments(body.segments)
     session.add(p)
@@ -195,7 +204,7 @@ def get_project(project_id: int, session: Session = Depends(get_session)) -> Pro
 def update_project(project_id: int, body: ProjectPatch, session: Session = Depends(get_session)) -> ProjectOut:
     p = _get_project(session, project_id)
     data = body.model_dump(exclude_unset=True)
-    _validate_refs(session, data.get("voice_id"), data.get("engine_id"))
+    _validate_refs(session, data.get("voice_id"), data.get("engine_id"), data.get("group_id"))
     for k, v in data.items():
         setattr(p, k, v)
     session.commit()

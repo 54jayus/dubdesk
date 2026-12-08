@@ -577,7 +577,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div v-if="project" class="page editor">
-    <router-link to="/projects" class="back small">← 全部文稿</router-link>
+    <router-link :to="project.group_id ? { name: 'projects', query: { group: project.group_id } } : '/projects'" class="back small">← {{ project.group_id ? '本项目文稿' : '全部文稿' }}</router-link>
     <textarea
       ref="titleEl"
       v-model="titleDraft"

@@ -343,6 +343,7 @@ class ProjectIn(BaseModel):
     mode: Mode = "conservative"
     voice_id: int | None = None
     engine_id: str | None = None
+    group_id: int | None = None
     subject: Subject = "general"
     segments: list[SegmentDraft] = Field(default_factory=list)
 
@@ -353,6 +354,7 @@ class ProjectPatch(BaseModel):
     mode: Mode | None = None
     voice_id: int | None = None
     engine_id: str | None = None
+    group_id: int | None = None  # 显式传 null 移出项目
     subject: Subject | None = None
 
 
@@ -362,6 +364,7 @@ class ProjectSummary(ORM):
     mode: str
     voice_id: int | None
     engine_id: str | None
+    group_id: int | None = None
     subject: str = "general"
     created_at: datetime
     updated_at: datetime
@@ -375,6 +378,32 @@ class ProjectListItem(ProjectSummary):
 
     stale_count: int = 0  # 改过、待重新生成
     listen_count: int = 0  # 需要试听（与网页「只看需要试听的」一致）
+
+
+# ---- 项目（文稿分组） --------------------------------------------------------
+class GroupIn(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+
+
+class GroupOut(ORM):
+    id: int
+    name: str
+    created_at: datetime
+    project_count: int = 0
+
+
+class ProjectsMove(BaseModel):
+    project_ids: list[int] = Field(min_length=1, max_length=1000)
+    group_id: int | None = None  # null = 移出项目
+
+
+class GroupSuggestion(BaseModel):
+    """按标题前缀建议的分组：「金丝猴乐乐·试配·果果」等未分组文稿 → 项目「金丝猴乐乐」。"""
+
+    name: str
+    group_id: int | None = None  # 已有同名项目时直接归进去
+    project_ids: list[int]
+    titles: list[str]
 
 
 class SourceCheck(BaseModel):

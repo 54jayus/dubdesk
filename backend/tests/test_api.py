@@ -261,3 +261,40 @@ def test_old_audio_rows_without_qc(client):
         s.commit()
     assert client.get(f"/api/v1/projects/{project['id']}").status_code == 200
     assert client.get("/api/v1/projects").status_code == 200
+
+
+def test_project_groups(client):
+    """项目：把文稿分组；批量移动不改修改时间；按标题前缀建议分组；删除项目文稿保留。"""
+    titles = ["金丝猴乐乐·试配·果果", "金丝猴乐乐·试配·甜甜", "物理-第1讲", "物理-第2讲", "单独一篇", "数学：函数"]
+    ids = [client.post("/api/v1/projects", json={"title": t}).json()["id"] for t in titles]
+    before = {p["id"]: p["updated_at"] for p in client.get("/api/v1/projects").json()}
+
+    sug = client.get("/api/v1/groups/suggestions").json()
+    assert [(s["name"], s["project_ids"]) for s in sug] == [("物理", ids[2:4]), ("金丝猴乐乐", ids[:2])]
+
+    g = client.post("/api/v1/groups", json={"name": " 金丝猴乐乐 "}).json()
+    assert g["name"] == "金丝猴乐乐" and g["project_count"] == 0
+    assert client.post("/api/v1/groups", json={"name": "金丝猴乐乐"}).status_code == 409
+    # 已有同名项目：建议直接归进去
+    assert next(s for s in client.get("/api/v1/groups/suggestions").json() if s["name"] == "金丝猴乐乐")["group_id"] == g["id"]
+
+    groups = client.post("/api/v1/projects/move", json={"project_ids": ids[:2], "group_id": g["id"]}).json()
+    assert groups[0]["project_count"] == 2
+    listed = client.get("/api/v1/projects").json()
+    assert {p["id"]: p["updated_at"] for p in listed} == before  # 只是整理，不改修改时间，列表顺序不变
+    assert [p["id"] for p in client.get(f"/api/v1/projects?group_id={g['id']}").json()] == sorted(ids[:2], reverse=True)
+    assert {p["id"] for p in client.get("/api/v1/projects?ungrouped=true").json()} == set(ids[2:])
+    assert client.post("/api/v1/projects/move", json={"project_ids": [99999], "group_id": g["id"]}).status_code == 404
+    assert client.post("/api/v1/projects/move", json={"project_ids": ids[:1], "group_id": 999}).status_code == 404
+
+    # 新建时直接归到项目；不存在的项目拒绝
+    p = client.post("/api/v1/projects", json={"title": "第 3 集", "group_id": g["id"]}).json()
+    assert p["group_id"] == g["id"]
+    assert client.post("/api/v1/projects", json={"title": "x", "group_id": 999}).status_code == 400
+    assert client.patch(f"/api/v1/projects/{p['id']}", json={"group_id": None}).json()["group_id"] is None
+
+    # 改名、删除：文稿保留，变为未分组
+    assert client.patch(f"/api/v1/groups/{g['id']}", json={"name": "乐乐剧场"}).json()["name"] == "乐乐剧场"
+    assert client.delete(f"/api/v1/groups/{g['id']}").status_code == 204
+    assert client.get("/api/v1/groups").json() == []
+    assert all(x["group_id"] is None for x in client.get("/api/v1/projects").json())

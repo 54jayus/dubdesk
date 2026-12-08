@@ -10,6 +10,8 @@ INSTRUCTIONS = """你正在操作 DubDesk（本地部署的 AI 配音工作台�
 GUIDE: dict[str, str] = {
     "overview": """# DubDesk 概览
 - 文稿（project）：一篇要配音的文字，含原文 original_text 和若干片段（segment）。
+- 项目（group）：文稿的分组，如同一部剧的各集、同一门课的各讲。文稿多时先 list_groups，再 list_projects(group_id=…)；
+  新建文稿时用 group_id 归到项目里，整理已有文稿用 move_projects。只有一层，不嵌套。
 - 片段：一次合成的单位。source_text 是你写的原文，text 是系统规范化后实际朗读的文本（数字、公式、单位已转成读法）。
 - 音色（voice）：克隆的说话人，含多段参考录音，按风格（讲解、提问、强调……）挑选参考片段。
   新建音色用 create_voice（授权说明 consent_note 须由用户提供），再用 add_voice_reference 加参考录音：

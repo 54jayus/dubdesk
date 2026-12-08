@@ -8,7 +8,7 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import audio, dictionary, projects, system, text, voices
+from app.api import audio, dictionary, groups, projects, system, text, voices
 from app.api import settings as settings_api
 from app.core.config import APP_VERSION, get_settings
 from app.core.db import init_engine, session_scope
@@ -97,7 +97,7 @@ def create_app() -> FastAPI:
     app.router.routes.append(uploads_route())
 
     api_prefix = "/api/v1"
-    for module in (system, voices, text, projects, dictionary, audio, settings_api):
+    for module in (system, voices, text, groups, projects, dictionary, audio, settings_api):
         app.include_router(module.router, prefix=api_prefix)
 
     @app.exception_handler(RuntimeError)
