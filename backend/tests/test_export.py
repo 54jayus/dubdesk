@@ -121,3 +121,19 @@ def test_package(client):
     # 时间轴接口返回同一份清单（不打包音频）
     t = client.get(f"/api/v1/projects/{project['id']}/timeline").json()
     assert {k: v for k, v in t.items() if k != "generated_at"} == {k: v for k, v in m.items() if k != "generated_at"}
+
+
+def test_package_without_section_markers(client):
+    """原文没有【第 N 页】标记：照常导出，sections 为空、每段 section 为 null（曾因此报错）。"""
+    voice = _voice(client)
+    project = client.post("/api/v1/projects", json={
+        "title": "无分页", "original_text": "同学们好。今天学习静态分析。", "voice_id": voice["id"],
+        "segments": [{"text": "同学们好。"}, {"text": "今天学习静态分析。"}],
+    }).json()
+    job = client.post(f"/api/v1/projects/{project['id']}/generate", json={}).json()
+    assert wait_job(client, job["id"])["status"] == "completed"
+    r = client.post(f"/api/v1/projects/{project['id']}/export?format=package")
+    assert r.status_code == 200, r.text
+    m = json.loads(zipfile.ZipFile(io.BytesIO(r.content)).read("manifest.json"))
+    jsonschema.validate(m, SCHEMA)
+    assert m["sections"] == [] and [s["section"] for s in m["segments"]] == [None, None]

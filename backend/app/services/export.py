@@ -58,7 +58,9 @@ def build_manifest(project: Project, parts: list[Part], voice_name: str | None, 
             out_sections.append({"index": s.index, "label": s.label, "start": own[0]["start"], "end": 0.0,
                                  "segments": [x["index"] for x in own]})
     # 各节首尾相接：一节结束在下一节第一段开始的时刻（含中间停顿），最后一节结束在音频末尾
-    for cur, nxt in zip(out_sections, [*out_sections[1:], None], strict=True):
+    # 原文没有结构标记时 out_sections 为空，按格式约定导出空列表
+    for i, cur in enumerate(out_sections):
+        nxt = out_sections[i + 1] if i + 1 < len(out_sections) else None
         cur["end"] = nxt["start"] if nxt else round(joined.duration, 3)
     if out_sections:
         out_sections[0]["start"] = 0.0
