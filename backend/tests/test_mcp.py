@@ -303,3 +303,37 @@ def test_group_tools(client):
     assert [x["id"] for x in r["structuredContent"]["result"]] == [other["id"]]
     err, msg = _call(client, "create_group", name="乐乐剧场")
     assert err and "同名" in msg
+
+
+def test_slow_speed(client):
+    _err, created = _call(client, "create_project", title="慢速", text="一句话。")
+    pid = created["id"]
+    err, out = _call(client, "set_segments", project_id=pid, segments=[{"text": "一句话。", "speed": 0.7}])
+    assert not err
+    err, seg = _call(client, "update_segment", segment_id=out["segments"][0]["id"], speed=0.5)
+    assert not err and seg["speed"] == 0.5
+    err, _msg = _call(client, "update_segment", segment_id=seg["id"], speed=0.4)
+    assert err
+
+
+def test_update_and_delete(client):
+    voice = _voice(client)
+    err, out = _call(client, "update_voice", voice_id=voice["id"], description="男孩", consent_note="家长同意用于配音")
+    assert not err and out["description"] == "男孩" and out["consent_note"] == "家长同意用于配音"
+    assert out["name"] == voice["name"] and out["reference_count"] == 1
+
+    _err, created = _call(client, "create_project", title="试配", text="一句话。", voice_id=voice["id"])
+    pid = created["id"]
+    err, msg = _call(client, "delete_voices", voice_ids=[voice["id"]])
+    assert err and "试配" in msg and "confirm" in msg
+    err, msg = _call(client, "delete_projects", project_ids=[pid])
+    assert err and "试配" in msg and "confirm" in msg
+    # 有一个不存在时整批不删
+    err, _msg = _call(client, "delete_projects", project_ids=[pid, 9999], confirm=True)
+    assert err and client.get(f"/api/v1/projects/{pid}").status_code == 200
+
+    err, out = _call(client, "delete_voices", voice_ids=[voice["id"]], confirm=True)
+    assert not err and out["deleted"][0]["used_by_projects"] == [{"id": pid, "title": "试配"}]
+    assert client.get(f"/api/v1/projects/{pid}").json()["voice_id"] is None
+    err, out = _call(client, "delete_projects", project_ids=[pid], confirm=True)
+    assert not err and client.get(f"/api/v1/projects/{pid}").status_code == 404

@@ -4,7 +4,7 @@
 - 与网页共用同一个进程和数据库，AI 改的数据网页上立刻可见；
 - 工具按「业务动作」划分，复用网页接口的同一套函数与校验；
 - 参数校验和业务错误都返回能看懂的中文说明，交给 AI 自行修正；
-- 会删除已生成音频的操作要求 AI 先征得用户同意、带确认参数重试；整体替换分段前保留快照，网页上可撤销。
+- 删除文稿、删除音色、会删除已生成音频的操作要求 AI 先征得用户同意、带确认参数重试；整体替换分段前保留快照，网页上可撤销。
 
 安全：独立的 MCP 令牌（Authorization: Bearer），可在网页「设置 → AI 接入」重新生成；
 拒绝带 Origin 的浏览器请求，防止网页借用户浏览器访问本服务。
@@ -57,6 +57,7 @@ from app.schemas import (
     SegmentDraft,
     SegmentPatch,
     VoiceIn,
+    VoicePatch,
 )
 from app.services import app_settings
 from app.services import export as export_service
@@ -80,6 +81,7 @@ EMOTION_DESC = ("情绪向量，只写用到的几项，0–1，如 {\"angry\": 
 EMOTION_TEXT_DESC = "用一句话描述情绪（如「压着火气、咬牙说」），由模型理解成情绪；与 emotion 二选一"
 EMOTION_WEIGHT_DESC = (f"情绪强度 0–1。不填用默认：按风格参考录音 {DEFAULT_EMO_WEIGHT['style']}，"
                        f"向量和文字描述 {DEFAULT_EMO_WEIGHT['vector']}；太大容易失真、音色变样")
+SPEED_DESC = "语速倍率，默认 1.0，越大越快；一般用 0.85–1.15，用户要求明显放慢或加快时可到 0.5–2.0"
 Subject = Literal["general", "math", "electrical"]
 Kind = Literal["lecture", "drama"]
 KIND_DESC = "lecture 讲课（单人）/ drama 情景剧（按「角色：台词」分角色，每个角色一个音色）"
@@ -215,7 +217,7 @@ class SegmentInput(BaseModel):
     role: str | None = Field(None, max_length=50, description=(
         "情景剧：说这段的角色名（不要把「张三：」写进 text）；旁白不填。没有的角色会自动新建，之后让用户选音色"))
     style: Style = Field("explanation", description="语气风格")
-    speed: float = Field(1.0, ge=0.8, le=1.2, description="语速，默认 1.0")
+    speed: float = Field(1.0, ge=0.5, le=2.0, description=SPEED_DESC)
     pause_after_ms: int = Field(500, ge=0, le=3000, description="这一段之后的停顿（毫秒）")
     emotion: dict[EmotionKey, Annotated[float, Field(ge=0, le=1)]] | None = Field(None, description=EMOTION_DESC)
     emotion_text: str | None = Field(None, max_length=200, description=EMOTION_TEXT_DESC)
@@ -377,6 +379,29 @@ def _register_tools(srv: MCPServer) -> None:
         with session_scope() as s:
             return _project_brief(s, projects_api._get_project(s, project_id), include_text)
 
+    @srv.tool(title="删除文稿", annotations=destructive)
+    @_logged
+    def delete_projects(
+        project_ids: Annotated[list[int], Field(min_length=1, max_length=100)],
+        confirm: Annotated[bool, Field(description="删除不可恢复。把要删的文稿列给用户、征得同意后才设为 true")] = False,
+    ) -> dict[str, Any]:
+        """永久删除文稿及其片段、生成的音频，网页上不能撤销。有一篇不存在或正在生成时，整批都不删。"""
+        with session_scope() as s:
+            targets = [projects_api._get_project(s, i) for i in dict.fromkeys(project_ids)]
+            for p in targets:
+                projects_api._ensure_idle(s, p)
+            rows = [{"id": p.id, "title": p.title, "segment_count": len(p.segments),
+                     "generated_count": sum(1 for seg in p.segments if seg.current_audio_id)} for p in targets]
+            if not confirm:
+                raise ToolError(
+                    "未删除。将永久删除以下文稿及其音频，不能恢复：\n"
+                    + "\n".join(f"#{r['id']}《{r['title']}》{r['segment_count']} 段，已生成 {r['generated_count']} 段"
+                                for r in rows)
+                    + "\n请先征得用户同意，再带 confirm=true 重试。")
+            for r in rows:
+                projects_api.delete_project(r["id"], s)
+            return {"deleted": rows}
+
     @srv.tool(title="新建文稿", annotations=rw)
     @_logged
     def create_project(
@@ -476,7 +501,7 @@ def _register_tools(srv: MCPServer) -> None:
         segment_id: int,
         text: Annotated[str | None, Field(min_length=1, max_length=500, description="新的原文；会重新规范化")] = None,
         style: Style | None = None,
-        speed: Annotated[float | None, Field(ge=0.8, le=1.2)] = None,
+        speed: Annotated[float | None, Field(ge=0.5, le=2.0, description=SPEED_DESC)] = None,
         pause_after_ms: Annotated[int | None, Field(ge=0, le=3000)] = None,
         pronunciations: Annotated[list[Pronunciation] | None, Field(
             max_length=10, description="替换这一段的读音标注；[] 清空")] = None,
@@ -555,6 +580,70 @@ def _register_tools(srv: MCPServer) -> None:
                 VoiceIn(name=name.strip(), description=description, default_speed=default_speed,
                         consent_note=consent_note.strip()), s)
             return _voice_brief(v)
+
+    @srv.tool(title="修改音色", annotations=rw)
+    @_logged
+    def update_voice(
+        voice_id: int,
+        name: Annotated[str | None, Field(min_length=1, max_length=100)] = None,
+        description: Annotated[str | None, Field(max_length=500, description="\"\" 清空")] = None,
+        consent_note: Annotated[str | None, Field(min_length=2, max_length=500, description=(
+            "授权说明，整段替换。内容须由用户提供或确认，不要自己编写授权事实"))] = None,
+        default_speed: Annotated[float | None, Field(ge=0.5, le=2.0)] = None,
+    ) -> dict[str, Any]:
+        """修改音色的名称、描述、授权说明或默认语速；只改传了的项，参考录音不变。"""
+        data: dict[str, Any] = {k: v for k, v in {
+            "name": name.strip() if name is not None else None,
+            "description": description,
+            "consent_note": consent_note.strip() if consent_note is not None else None,
+            "default_speed": default_speed,
+        }.items() if v is not None}
+        if not data:
+            raise ToolError("没有要修改的内容")
+        with session_scope() as s:
+            if "name" in data and s.scalars(
+                    select(Voice).where(Voice.name == data["name"], Voice.id != voice_id)).first():
+                raise ToolError(f"已有同名音色「{data['name']}」")
+            v = voices_api.update_voice(voice_id, VoicePatch(**data), s)
+            return {**_voice_brief(v), "consent_note": v.consent_note}
+
+    @srv.tool(title="删除音色", annotations=destructive)
+    @_logged
+    def delete_voices(
+        voice_ids: Annotated[list[int], Field(min_length=1, max_length=100)],
+        confirm: Annotated[bool, Field(description="删除不可恢复。把要删的音色和使用情况告诉用户、征得同意后才设为 true")] = False,
+    ) -> dict[str, Any]:
+        """永久删除音色及其参考录音。用着它的文稿和角色会变成没有音色，已生成的音频保留。
+        有一个不存在、或正在用它生成时，整批都不删。"""
+        with session_scope() as s:
+            targets = [voices_api._get_voice(s, i) for i in dict.fromkeys(voice_ids)]
+            ids = {v.id for v in targets}
+            for job in s.scalars(select(Job).where(Job.status.in_(("queued", "running")))).all():
+                p = s.get(Project, job.project_id)
+                for item in job.items:
+                    seg = s.get(Segment, item.segment_id)
+                    if (voice := roles_service.voice_for(s, p, seg)) and voice.id in ids:
+                        raise ToolError(f"音色「{voice.name}」正在生成任务 #{job.id} 里使用，等任务完成后再删")
+            rows = []
+            for v in targets:
+                projects = s.scalars(select(Project).where(Project.voice_id == v.id).order_by(Project.id)).all()
+                roles = s.scalars(select(Role).where(Role.voice_id == v.id).order_by(Role.id)).all()
+                rows.append({"id": v.id, "name": v.name, "reference_count": len(v.references),
+                             "used_by_projects": [{"id": p.id, "title": p.title} for p in projects],
+                             "used_by_roles": [{"id": r.id, "name": r.name} for r in roles]})
+            if not confirm:
+                lines = []
+                for r in rows:
+                    used = [f"文稿 #{p['id']}《{p['title']}》" for p in r["used_by_projects"]]
+                    used += [f"角色「{x['name']}」(#{x['id']})" for x in r["used_by_roles"]]
+                    lines.append(f"#{r['id']}「{r['name']}」{r['reference_count']} 段参考录音；"
+                                 + ("正在被使用：" + "、".join(used[:10]) + (f" 等 {len(used)} 处" if len(used) > 10 else "")
+                                    if used else "没有文稿或角色在用"))
+                raise ToolError("未删除。将永久删除以下音色和参考录音，不能恢复：\n" + "\n".join(lines)
+                                + "\n请先征得用户同意，再带 confirm=true 重试。")
+            for r in rows:
+                voices_api.delete_voice(r["id"], s)
+            return {"deleted": rows}
 
     @srv.tool(title="添加参考录音", annotations=rw)
     @_logged

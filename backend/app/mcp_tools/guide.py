@@ -5,7 +5,7 @@ from __future__ import annotations
 INSTRUCTIONS = """你正在操作 DubDesk（本地部署的 AI 配音工作台）：文稿 → 分段预处理（断句、语气、语速、停顿、读音）→ 用克隆音色合成 → 自动质检 → 人工试听与导出。
 推荐流程：list_projects / get_project 了解现状 → 按 get_guide(topic="preprocess") 的规则分段 → 对全文调用一次 preview_reading → set_segments 一次写回 → 用户在网页上检查，或用 generate 生成 → 用户试听后用 export_package 导出交付包。
 第一次处理文稿前先调用 get_guide(topic="preprocess")；情景剧（多角色）再看 get_guide(topic="drama")。不确定某段怎么读时，用 preview_reading 查看系统实际会送给模型朗读的文本。
-会删除已生成音频的操作，必须先征得用户同意再带确认参数重试；用户拒绝后不要重复发起。"""
+删除文稿、删除音色、会删除已生成音频的操作，必须先征得用户同意再带确认参数重试；用户拒绝后不要重复发起。"""
 
 GUIDE: dict[str, str] = {
     "overview": """# DubDesk 概览
@@ -16,6 +16,8 @@ GUIDE: dict[str, str] = {
 - 音色（voice）：克隆的说话人，含多段参考录音，按风格（讲解、提问、强调……）挑选参考片段。
   新建音色用 create_voice（授权说明 consent_note 须由用户提供），再用 add_voice_reference 加参考录音：
   文件在 DubDesk 服务器上传 server_path；在你这边就用 get_reference_upload_url 拿一次性地址，curl 上传；只有很小的文件才用 audio_base64。
+- 修改音色的名称、描述、授权说明、默认语速用 update_voice。
+- 删除用 delete_projects / delete_voices：不可恢复，不带 confirm 调用会列出将删掉什么，给用户确认后再带 confirm=true。
 - 生成（generate）：GPU 串行合成，带自动质检（音频指标 + ASR 回检 + 多音字等风险提示）。
 - 网页地址与 MCP 同一个服务；你写回的分段会立即出现在网页的文稿编辑页，用户可撤销整体替换。""",
     "preprocess": """# 分段预处理规则（set_segments）
@@ -28,7 +30,7 @@ GUIDE: dict[str, str] = {
 
 分段：每段 8–80 字，按语义完整切分，优先在句号、问号、分号处切；一段只表达一个意思。
 style：explanation（讲解）/ question（提问）/ emphasis（强调）/ example（举例）/ reasoning（推导）/ summary（总结）。
-speed：0.85–1.15，默认 1.0；强调、总结可略慢。
+speed：默认 1.0，一般用 0.85–1.15，强调、总结可略慢；用户要求明显放慢或加快时可到 0.5–2.0，先生成一段让用户试听。
 情绪（可选，不填就按 style 挑音色里风格对应的参考录音，讲课一般不用填）：
 - emotion：情绪向量，只写用到的几项，如 {"angry": 0.7, "surprised": 0.2}；适合情景剧台词。一段以一两种情绪为主，别把八项都填上。
 - emotion_text：一句话描述情绪（「压着火气、咬牙说」），由模型理解；和 emotion 二选一。
