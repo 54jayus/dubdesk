@@ -17,7 +17,7 @@ from app.core.auth import require_auth
 from app.core.config import get_settings
 from app.core.db import get_session
 from app.engines.registry import get_manager
-from app.models import Job, Project, ProjectGroup, Segment, SegmentAudio, Voice
+from app.models import Job, Project, ProjectGroup, Role, Segment, SegmentAudio, Voice
 from app.schemas import (
     ExportFormat,
     GenerateIn,
@@ -30,6 +30,9 @@ from app.schemas import (
     ProjectSummary,
     QCSummary,
     RiskHint,
+    RoleIn,
+    RoleOut,
+    RolePatch,
     SegmentAudioOut,
     SegmentDraft,
     SegmentOut,
@@ -40,12 +43,14 @@ from app.schemas import (
     emotion_error,
 )
 from app.services import export as export_service
+from app.services import roles as roles_service
 from app.services.audio import ffmpeg, processing
 from app.services.dictionary import load_dictionary
 from app.services.generation.service import GenerationError, audio_stale, create_job
 from app.services.qc.risk import risk_hints
 from app.services.text.pipeline import finalize
 from app.services.text.sections import group_sections, source_check
+from app.services.text.speakers import parse_script
 from app.workers.generation import get_worker
 
 router = APIRouter(tags=["projects"], dependencies=[Depends(require_auth)])
@@ -139,11 +144,24 @@ def _project_out(session: Session, p: Project) -> ProjectOut:
         ProjectSection(index=sec.index, label=sec.label, segment_ids=[p.segments[i].id for i in idxs])
         for sec, idxs in group_sections(p.original_text or "", [s.source_text for s in p.segments])
     ]
-    pages, coverage, inline = source_check(p.original_text or "", tuple(s.source_text for s in p.segments))
+    checked = p.original_text or ""
+    if p.kind == "drama":  # 「张三：」和（舞台说明）不朗读，不算没覆盖到的原文
+        checked = "\n".join(line.text for line in parse_script(checked).lines)
+    pages, coverage, inline = source_check(checked, tuple(s.source_text for s in p.segments))
     return ProjectOut(
         **base, original_text=p.original_text, segments=segments, qc_summary=qc, snapshots=snapshots, sections=sections,
+        roles=_roles_out(session, p),
         source_check=SourceCheck(pages=pages, coverage=coverage, inline_markers=list(inline)),
     )
+
+
+def _roles_out(session: Session, p: Project) -> list[RoleOut]:
+    counts: dict[int, int] = {}
+    for s in p.segments:
+        if s.role_id:
+            counts[s.role_id] = counts.get(s.role_id, 0) + 1
+    return [RoleOut(id=r.id, name=r.name, voice_id=r.voice_id, shared=r.group_id is not None,
+                    segment_count=counts.get(r.id, 0)) for r in roles_service.available_roles(session, p)]
 
 
 def _validate_refs(session: Session, voice_id: int | None, engine_id: str | None, group_id: int | None = None) -> None:
@@ -155,10 +173,21 @@ def _validate_refs(session: Session, voice_id: int | None, engine_id: str | None
         raise HTTPException(400, f"引擎未启用：{engine_id}")
 
 
-def _make_segments(drafts: list[SegmentDraft]) -> list[Segment]:
+def _draft_role(session: Session, p: Project, d: SegmentDraft, created: list[Role] | None) -> int | None:
+    """片段的说话人：role_id 有效就用它（快照里的角色可能已删，删了就当旁白）；否则按 role_name 找或新建。"""
+    if d.role_id is not None:
+        return d.role_id if session.get(Role, d.role_id) is not None else None
+    return roles_service.resolve_role(session, p, d.role_name, created)
+
+
+def _make_segments(
+    session: Session, p: Project, drafts: list[SegmentDraft], created: list[Role] | None = None,
+) -> list[Segment]:
+    """把草稿变成片段。按名字指定的说话人没有对应角色时新建（不带音色），新建的记进 created。"""
     return [
         Segment(
-            idx=i, text=d.text, source_text=d.source_text or d.text, style=d.style, emotion=d.emotion,
+            idx=i, text=d.text, source_text=d.source_text or d.text, role_id=_draft_role(session, p, d, created),
+            style=d.style, emotion=d.emotion,
             emo_mode=d.emo_mode, emo_weight=d.emo_weight, emo_vector=d.emo_vector, emo_text=d.emo_text.strip(),
             speed=d.speed, pause_after_ms=d.pause_after_ms,
             pronunciations=[p.model_dump() for p in d.pronunciations], warnings=d.warnings,
@@ -185,11 +214,12 @@ def list_projects(
 def create_project(body: ProjectIn, session: Session = Depends(get_session)) -> ProjectOut:
     _validate_refs(session, body.voice_id, body.engine_id, body.group_id)
     p = Project(
-        title=body.title, original_text=body.original_text, mode=body.mode,
+        title=body.title, original_text=body.original_text, mode=body.mode, kind=body.kind,
         voice_id=body.voice_id, engine_id=body.engine_id, subject=body.subject, group_id=body.group_id,
     )
-    p.segments = _make_segments(body.segments)
     session.add(p)
+    session.flush()  # 按名字新建角色要用到文稿编号
+    p.segments = _make_segments(session, p, body.segments)
     session.commit()
     session.refresh(p)
     return _project_out(session, p)
@@ -212,6 +242,60 @@ def update_project(project_id: int, body: ProjectPatch, session: Session = Depen
     return _project_out(session, p)
 
 
+# ---- 角色（情景剧） ---------------------------------------------------------
+def _role_in_scope(session: Session, p: Project, role_id: int) -> Role:
+    role = next((r for r in roles_service.available_roles(session, p) if r.id == role_id), None)
+    if role is None:
+        raise HTTPException(404, "角色不存在")
+    return role
+
+
+@router.get("/projects/{project_id}/roles", response_model=list[RoleOut])
+def list_roles(project_id: int, session: Session = Depends(get_session)) -> list[RoleOut]:
+    """文稿能用的角色：所在项目的角色（各篇共用）+ 文稿自己的角色。"""
+    return _roles_out(session, _get_project(session, project_id))
+
+
+@router.post("/projects/{project_id}/roles", response_model=RoleOut, status_code=201)
+def create_role(project_id: int, body: RoleIn, session: Session = Depends(get_session)) -> RoleOut:
+    p = _get_project(session, project_id)
+    _validate_refs(session, body.voice_id, None)
+    if roles_service.find_role(session, p, body.name):
+        raise HTTPException(409, f"已有角色「{roles_service.normalize_name(body.name)}」")
+    role = roles_service.create_role(session, p, body.name, body.voice_id, body.shared)
+    session.commit()
+    return next(r for r in _roles_out(session, p) if r.id == role.id)
+
+
+@router.patch("/projects/{project_id}/roles/{role_id}", response_model=RoleOut)
+def update_role(project_id: int, role_id: int, body: RolePatch, session: Session = Depends(get_session)) -> RoleOut:
+    """改名、换音色。项目共用的角色改了，同项目各篇都跟着变（已生成的音频会显示待重新生成）。"""
+    p = _get_project(session, project_id)
+    role = _role_in_scope(session, p, role_id)
+    data = body.model_dump(exclude_unset=True)
+    if data.get("name") is not None:
+        name = roles_service.normalize_name(data["name"])
+        other = roles_service.find_role(session, p, name)
+        if other is not None and other.id != role.id:
+            raise HTTPException(409, f"已有角色「{name}」")
+        role.name = name
+    if "voice_id" in data:
+        _validate_refs(session, data["voice_id"], None)
+        role.voice_id = data["voice_id"]
+    session.commit()
+    return next(r for r in _roles_out(session, p) if r.id == role.id)
+
+
+@router.delete("/projects/{project_id}/roles/{role_id}", status_code=204)
+def delete_role(project_id: int, role_id: int, session: Session = Depends(get_session)) -> None:
+    """删除角色，用到它的片段改为旁白（项目共用的角色对同项目各篇都生效）。"""
+    p = _get_project(session, project_id)
+    role = _role_in_scope(session, p, role_id)
+    roles_service.detach_role(session, role)
+    session.delete(role)
+    session.commit()
+
+
 @router.delete("/projects/{project_id}", status_code=204)
 def delete_project(project_id: int, session: Session = Depends(get_session)) -> None:
     p = _get_project(session, project_id)
@@ -222,7 +306,7 @@ def delete_project(project_id: int, session: Session = Depends(get_session)) -> 
 
 
 MAX_SNAPSHOTS = 5
-_SNAPSHOT_FIELDS = ("text", "source_text", "style", "emotion", "emo_mode", "emo_weight", "emo_vector", "emo_text",
+_SNAPSHOT_FIELDS = ("text", "source_text", "role_id", "style", "emotion", "emo_mode", "emo_weight", "emo_vector", "emo_text",
                     "speed", "pause_after_ms", "pronunciations", "warnings")
 
 
@@ -234,7 +318,9 @@ def _snapshot(p: Project, source: str) -> dict:
     }
 
 
-def replace_project_segments(session: Session, p: Project, drafts: list[SegmentDraft], source: str) -> None:
+def replace_project_segments(
+    session: Session, p: Project, drafts: list[SegmentDraft], source: str, created: list[Role] | None = None,
+) -> None:
     """整体替换片段。替换前把旧分段存为快照（可撤销）；旧片段的音频版本会被删除。
 
     source：谁做的替换（web / ai / restore），显示在撤销提示里。
@@ -244,7 +330,7 @@ def replace_project_segments(session: Session, p: Project, drafts: list[SegmentD
         p.segment_snapshots = [*(p.segment_snapshots or []), _snapshot(p, source)][-MAX_SNAPSHOTS:]
     p.segments.clear()
     session.flush()
-    p.segments = _make_segments(drafts)
+    p.segments = _make_segments(session, p, drafts, created)
     p.updated_at = datetime.now(UTC)
     session.commit()
     shutil.rmtree(get_settings().storage_dir / "audio" / f"p{p.id}", ignore_errors=True)
@@ -285,6 +371,8 @@ def update_segment(segment_id: int, body: SegmentPatch, session: Session = Depen
     data = body.model_dump(exclude_unset=True, exclude={"renormalize"})
     if "pronunciations" in data:
         data["pronunciations"] = [dict(p) for p in data["pronunciations"]]
+    if data.get("role_id") is not None and session.get(Role, data["role_id"]) is None:
+        raise HTTPException(400, "角色不存在")
     for k in ("emo_mode", "emo_text"):
         if k in data and data[k] is None:
             del data[k]  # 这两项不能为空，null 视为不改
@@ -422,7 +510,12 @@ def _export_parts(session: Session, p: Project) -> list[export_service.Part]:
         if audio is None:
             missing.append(seg.idx + 1)
             continue
-        parts.append(export_service.Part(seg, settings.storage_dir / audio.processed_path, _qc_state(seg, audio)))
+        part = export_service.Part(seg, settings.storage_dir / audio.processed_path, _qc_state(seg, audio))
+        if seg.role_id and (role := session.get(Role, seg.role_id)):
+            voice = session.get(Voice, role.voice_id) if role.voice_id else None
+            part.speaker = role.name
+            part.speaker_voice = {"id": voice.id, "name": voice.name} if voice else None
+        parts.append(part)
     if missing:
         raise HTTPException(400, f"以下片段尚未生成：{', '.join(map(str, missing[:20]))}")
     if not parts:

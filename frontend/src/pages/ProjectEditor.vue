@@ -2,8 +2,9 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import MenuButton from '../components/MenuButton.vue'
+import RolePanel from '../components/RolePanel.vue'
 import SegmentCard from '../components/SegmentCard.vue'
-import { api, errorMessage, needsGeneration, needsListening, STATUS_LABELS, type Engine, type ExportFormat, type Job, type Mode, type Project, type Subject, type Segment, type Voice } from '../api/client'
+import { api, errorMessage, needsGeneration, needsListening, STATUS_LABELS, type Engine, type ExportFormat, type Job, type Kind, type Mode, type Project, type Subject, type Segment, type Voice } from '../api/client'
 import { usePolling } from '../composables'
 import { busySegmentIds, isJobActive, summarizeJobs } from '../jobs'
 import { buildPageRows, sectionOfSegment, type PageSection } from '../pageRows'
@@ -61,9 +62,19 @@ const engine = computed(() => {
   return engines.value.find((e) => (id ? e.id === id : e.is_default)) ?? null
 })
 const voice = computed(() => voices.value.find((v) => v.id === project.value?.voice_id) ?? null)
+const LECTURE_PLACEHOLDER = [
+  '粘贴需要配音的文稿……', '', '要按课件分页，就在每页开头单独写一行页码标记，例如：', '【第 1 页】', '同学们好……',
+].join('\n')
+const DRAMA_PLACEHOLDER = [
+  '粘贴剧本……', '', '每句台词写成「角色：台词」，名字后括号里的说明不念，会当作情绪提示：',
+  '张三：你怎么才来？', '李四（小声）：路上堵车了。', '（门响）', '没有说话人的句子是旁白。',
+].join('\n')
+const isDrama = computed(() => project.value?.kind === 'drama')
 const voiceProblem = computed(() => {
   if (!engine.value?.capabilities.requires_reference) return ''
-  if (!voice.value) return '当前引擎需要音色，请先选择音色'
+  // 情景剧：只有旁白片段才用文稿音色；角色没选音色的提示在角色面板里
+  if (isDrama.value && !segments.value.some((s) => !s.role_id)) return ''
+  if (!voice.value) return isDrama.value ? '有旁白片段，请先选择旁白音色' : '当前引擎需要音色，请先选择音色'
   if (!voice.value.references.length) return `音色「${voice.value.name}」还没有参考录音，请到「音色」页面上传`
   return ''
 })
@@ -263,8 +274,9 @@ function fail(e: unknown) {
 // ---- 外部修改（AI 通过 MCP 改了文稿）时自动刷新 ----
 function signature(p: Project) {
   return JSON.stringify([
-    p.title, p.voice_id, p.mode, p.subject, p.snapshots?.length ?? 0,
-    p.segments.map((s) => [s.id, s.source_text, s.text, s.style, s.speed, s.pause_after_ms, s.pronunciations, s.current_audio_id, s.qc_state]),
+    p.title, p.voice_id, p.mode, p.subject, p.kind, p.snapshots?.length ?? 0,
+    (p.roles ?? []).map((r) => [r.id, r.name, r.voice_id]),
+    p.segments.map((s) => [s.id, s.role_id, s.source_text, s.text, s.style, s.speed, s.pause_after_ms, s.pronunciations, s.current_audio_id, s.qc_state]),
   ])
 }
 let lastSig = ''
@@ -389,6 +401,21 @@ async function update(body: Parameters<typeof api.projects.update>[1]) {
   }
 }
 
+async function reloadQuiet() {
+  try {
+    setProject(await api.projects.get(props.id))
+  } catch (e) {
+    fail(e)
+  }
+}
+
+async function setKind(kind: Kind) {
+  if (!(await update({ kind }))) return
+  if (kind === 'drama' && segments.value.length && !segments.value.some((s) => s.role_id)) {
+    notices.value = ['已改为情景剧。原文按「张三：台词」写好后点「重新预处理」，会自动识别角色；也可以在角色面板手动添加，再逐段选说话人。']
+  }
+}
+
 async function saveOriginal() {
   if (!project.value || !originalDirty.value) return
   savingSource.value = true
@@ -416,7 +443,7 @@ async function runPreprocess() {
   notices.value = []
   try {
     await api.projects.update(props.id, { original_text: originalText.value })
-    const result = await api.text.preprocess(originalText.value, project.value.mode as Mode, useLlm.value && llmReady.value, project.value.subject as Subject)
+    const result = await api.text.preprocess(originalText.value, project.value.mode as Mode, useLlm.value && llmReady.value, project.value.subject as Subject, project.value.kind as Kind)
     setProject(await api.projects.replaceSegments(props.id, result.segments))
     dismissedSnapshot.value = ''
     notices.value = result.warnings
@@ -488,8 +515,10 @@ async function exportAs(format: ExportFormat) {
 function onUpdated(seg: Segment) {
   if (!project.value) return
   const i = project.value.segments.findIndex((s) => s.id === seg.id)
+  const roleChanged = i >= 0 && project.value.segments[i].role_id !== seg.role_id
   if (i >= 0) project.value.segments[i] = seg
   lastSig = signature(project.value)
+  if (roleChanged) void reloadQuiet() // 角色面板里的段数跟着变
 }
 
 // 「从本页连播」：只连播这一页（筛选后可见的片段），播到页尾停下
@@ -589,7 +618,13 @@ onBeforeUnmount(() => {
     />
 
     <div class="settings">
-      <label class="field">音色
+      <label class="field" title="情景剧按「角色：台词」分角色，每个角色一个音色">类型
+        <select :value="project.kind" @change="setKind(($event.target as HTMLSelectElement).value as Kind)">
+          <option value="lecture">讲课（单人）</option>
+          <option value="drama">情景剧（多角色）</option>
+        </select>
+      </label>
+      <label class="field">{{ isDrama ? '旁白音色' : '音色' }}
         <select :value="project.voice_id ?? ''" @change="update({ voice_id: Number(($event.target as HTMLSelectElement).value) || null })">
           <option value="">（未选择）</option>
           <option v-for="v in voices" :key="v.id" :value="v.id">{{ v.name }}（{{ v.references.length }} 段参考）</option>
@@ -653,7 +688,14 @@ onBeforeUnmount(() => {
           <button v-if="segments.length" class="btn small ghost" @click="showSource = !showSource">{{ showSource ? '收起' : '展开' }}</button>
         </div>
         <template v-if="showSource">
-          <textarea v-model="originalText" rows="10" placeholder="粘贴需要配音的文稿……&#10;&#10;要按课件分页，就在每页开头单独写一行页码标记，例如：&#10;【第 1 页】&#10;同学们好……" />
+          <textarea
+            v-model="originalText"
+            rows="10"
+            :placeholder="isDrama ? DRAMA_PLACEHOLDER : LECTURE_PLACEHOLDER"
+          />
+          <p v-if="isDrama" class="tip small muted">
+            「张三：」这样的说话人标记和单独一行的（舞台说明）不会读出来；预处理时自动建好角色，再在下方角色面板里给每个角色选音色。
+          </p>
           <p class="tip small muted">
             页码标记要<b>独占一行</b>，如「【第 3 页】」：不会被读出来，片段按页分组，交付包也按页给出时间。
           </p>
@@ -684,6 +726,18 @@ onBeforeUnmount(() => {
           </p>
         </template>
       </section>
+
+      <RolePanel
+        v-if="isDrama"
+        :project-id="project.id"
+        :roles="project.roles ?? []"
+        :voices="voices"
+        :in-group="!!project.group_id"
+        :narrator-voice-id="project.voice_id"
+        :has-narrator="segments.some((s) => !s.role_id)"
+        @changed="reloadQuiet"
+        @error="(m: string) => (error = m)"
+      />
 
       <section v-if="segments.length" class="toolbar">
         <div class="row">
@@ -782,6 +836,7 @@ onBeforeUnmount(() => {
           :locked="busyIds.has(row.segment.id)"
           :current="row.segment.id === currentId"
           :pinyin-supported="!!engine?.capabilities.pinyin_input"
+          :roles="isDrama ? project.roles ?? [] : null"
           @updated="onUpdated"
           @regenerate="regenerate"
           @ended="onSegmentEnded"

@@ -29,6 +29,8 @@ class Part:
     segment: Segment
     path: Path  # 当前版本的音频文件
     qc_state: str | None = None  # 片段的质检结论：pass / retried / review / confirmed / unchecked
+    speaker: str | None = None  # 情景剧的角色名，旁白为 None
+    speaker_voice: dict[str, Any] | None = None  # 角色的音色 {id, name}
 
 
 def build_manifest(project: Project, parts: list[Part], voice_name: str | None, out_wav: Path | None) -> dict[str, Any]:
@@ -46,6 +48,7 @@ def build_manifest(project: Project, parts: list[Part], voice_name: str | None, 
             "pause_after": round(seg.pause_after_ms / 1000, 3) if n < len(parts) else 0.0,
             "text": seg.source_text,
             "spoken_text": seg.text,
+            "speaker": part.speaker,
             "style": seg.style,
             "section": sec,
             "file": f"segments/{n:03d}.wav",
@@ -64,13 +67,20 @@ def build_manifest(project: Project, parts: list[Part], voice_name: str | None, 
         cur["end"] = nxt["start"] if nxt else round(joined.duration, 3)
     if out_sections:
         out_sections[0]["start"] = 0.0
+    roles: dict[str, dict[str, Any]] = {}
+    for part in parts:
+        if part.speaker and part.speaker not in roles:
+            roles[part.speaker] = {"name": part.speaker, "voice": part.speaker_voice,
+                                   "segments": [x["index"] for x in segments if x["speaker"] == part.speaker]}
     return {
         "format": FORMAT,
         "version": VERSION,
         "generator": f"DubDesk {APP_VERSION}",
         "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        "project": {"id": project.id, "title": project.title, "subject": project.subject, "mode": project.mode,
+        "project": {"id": project.id, "title": project.title, "kind": project.kind or "lecture",
+                    "subject": project.subject, "mode": project.mode,
                     "voice": {"id": project.voice_id, "name": voice_name} if project.voice_id else None},
+        "roles": list(roles.values()),
         "audio": {"file": "audio.wav", "sample_rate": joined.sample_rate, "channels": 1,
                   "duration": round(joined.duration, 3)},
         "subtitles": {"srt": "subtitles.srt"},

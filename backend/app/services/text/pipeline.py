@@ -13,6 +13,7 @@ from app.services.text.masking import mask, unmask
 from app.services.text.normalizer import normalize
 from app.services.text.pronunciation import PronunciationDict
 from app.services.text.segmenter import rule_segments
+from app.services.text.speakers import parse_script
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +30,9 @@ class ProcessedSegment:
     pause_after_ms: int
     pronunciations: list[dict[str, str]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    role_name: str | None = None  # 情景剧：说话人（None = 旁白）
+    emo_mode: str = "style"
+    emo_text: str = ""  # 情景剧：名字后括号里的舞台提示，作为情绪描述
 
 
 @dataclass
@@ -141,9 +145,12 @@ def preprocess(
     dictionary: PronunciationDict,
     llm: LLMClient | None = None,
     subject: str = "general",
+    kind: str = "lecture",
 ) -> PreprocessResult:
     if mode not in MODES:
         raise ValueError(f"未知模式：{mode}")
+    if kind == "drama":
+        return _preprocess_script(text, dictionary, subject, use_llm)
     text, page_names = strip_page_names(text)
     titles = [h for h, kind in find_headings(text) if kind == "title"]
     text, markers = strip_markers(text)
@@ -189,6 +196,32 @@ def preprocess(
             )
         )
     return PreprocessResult(segments=segments, used_llm=used_llm, warnings=global_warnings)
+
+
+def _preprocess_script(text: str, dictionary: PronunciationDict, subject: str, use_llm: bool) -> PreprocessResult:
+    """情景剧：逐行识别说话人，台词按规则断句；名字后的舞台提示作为这一段的情绪描述。"""
+    text, markers = strip_markers(text)
+    script = parse_script(clean(text))
+    warnings: list[str] = []
+    if use_llm:
+        warnings.append("情景剧剧本按「角色：台词」逐行处理，暂不使用云端 LLM 断句")
+    if markers:
+        warnings.append(f"已忽略 {len(markers)} 行结构标记，不会朗读")
+    if script.speakers:
+        warnings.append(f"识别到 {len(script.speakers)} 个角色：{'、'.join(script.speakers[:10])}"
+                        + ("等" if len(script.speakers) > 10 else "") + "，在角色表里给每个角色选音色")
+    else:
+        warnings.append("没有识别到「角色：台词」格式的说话人，全部按旁白处理")
+    segments: list[ProcessedSegment] = []
+    for line in script.lines:
+        for d in rule_segments(line.text):
+            synth, prons, warns = finalize(d.text, dictionary, subject)
+            segments.append(ProcessedSegment(
+                text=synth, source_text=d.text, style=d.style, emotion=d.emotion, speed=d.speed,
+                pause_after_ms=d.pause_after_ms, pronunciations=prons, warnings=warns, role_name=line.role,
+                emo_mode="text" if line.direction else "style", emo_text=line.direction or "",
+            ))
+    return PreprocessResult(segments=segments, used_llm=False, warnings=warnings)
 
 
 def _llm_chunk(chunk: str, mode: str, settings: Settings, llm: LLMClient, optional: list[str] = ()):  # noqa: B006

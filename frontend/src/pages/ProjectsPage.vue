@@ -397,7 +397,7 @@ onMounted(load)
             class="item"
           >
             <div class="main">
-              <div class="t">{{ p.title }}</div>
+              <div class="t">{{ p.title }}<span v-if="p.kind === 'drama'" class="badge plain kind">情景剧</span></div>
               <div class="faint small">
                 <template v-if="group === 'all' && p.group_id">{{ groupName(p.group_id) }} · </template>{{ voiceName(p.voice_id ?? null) }} · {{ fmt(p.updated_at) }}
               </div>
@@ -477,4 +477,5 @@ onMounted(load)
   .prog { width: 100%; align-items: flex-start; }
   .more { opacity: 0.85; }
 }
+.kind { margin-left: 8px; vertical-align: 2px; font-size: 11.5px; }
 </style>

@@ -23,7 +23,7 @@ async def preprocess_text(body: PreprocessIn, session: Session = Depends(get_ses
         # LLM 调用是网络 IO，放到线程池，不阻塞事件循环，也不占用 GPU 队列
         result = await run_in_threadpool(
             preprocess, body.text, body.mode, body.use_llm, get_settings(), dictionary,
-            subject=body.subject,
+            subject=body.subject, kind=body.kind,
         )
     except ValueError as e:
         raise HTTPException(400, str(e)) from e

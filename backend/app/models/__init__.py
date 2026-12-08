@@ -56,6 +56,27 @@ class ProjectGroup(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class Role(Base):
+    """情景剧的角色：名字 + 音色。
+
+    文稿在项目里时，角色建在项目上（group_id），同一部剧的各集共用；没归项目的文稿用自己的角色（project_id）。
+    两者只填一个。片段指定了角色就用角色的音色，没指定（旁白）用文稿的音色。
+    """
+
+    __tablename__ = "roles"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    group_id: Mapped[int | None] = mapped_column(
+        ForeignKey("project_groups.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    project_id: Mapped[int | None] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    name: Mapped[str] = mapped_column(String(50))
+    voice_id: Mapped[int | None] = mapped_column(ForeignKey("voices.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class Project(Base):
     __tablename__ = "projects"
 
@@ -71,6 +92,8 @@ class Project(Base):
     group_id: Mapped[int | None] = mapped_column(
         ForeignKey("project_groups.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    # 文稿类型：lecture 讲课（单人）/ drama 情景剧（按「角色：台词」分角色，每个角色一个音色）
+    kind: Mapped[str] = mapped_column(String(10), default="lecture")
     # 学科决定 ∥、Ω 等符号的读法：general / math / electrical
     subject: Mapped[str] = mapped_column(String(20), default="general")
     # 整体替换分段前的快照（最近几次），用于撤销 AI 或重新预处理的改动
@@ -95,6 +118,8 @@ class Segment(Base):
     idx: Mapped[int] = mapped_column(Integer)
     text: Mapped[str] = mapped_column(Text)
     source_text: Mapped[str] = mapped_column(Text, default="")
+    # 说话的角色；空 = 旁白，用文稿音色
+    role_id: Mapped[int | None] = mapped_column(ForeignKey("roles.id", ondelete="SET NULL"), nullable=True)
     style: Mapped[str] = mapped_column(String(30), default="explanation")
     emotion: Mapped[str] = mapped_column(String(30), default="calm")
     # 情绪控制：style 按风格挑参考录音（默认）/ vector 8 维情绪向量 / text 文字描述情绪

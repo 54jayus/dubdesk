@@ -15,9 +15,10 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.engines.base import EngineCapabilities, Pronunciation, SynthesisRequest
 from app.engines.registry import get_manager
-from app.models import Job, JobItem, Project, Segment, SegmentAudio, Voice, VoiceReference
+from app.models import Job, JobItem, Project, Role, Segment, SegmentAudio, Voice, VoiceReference
 from app.services.audio import processing
 from app.services.qc.check import run_checks, score
+from app.services.roles import missing_voices, voice_for
 
 
 class GenerationError(RuntimeError):
@@ -106,7 +107,7 @@ def expected_cache_key(session: Session, settings: Settings, segment: Segment) -
     except KeyError:
         return None
     caps = engine.capabilities()
-    voice = session.get(Voice, project.voice_id) if project.voice_id else None
+    voice = voice_for(session, project, segment)
     ref, emo_ref = _references(voice, segment, caps)
     apply_speed = (not caps.speed_control) and abs(segment.speed - 1.0) >= 0.01
     return compute_cache_key(engine.id, engine.version, ref, segment, apply_speed, emo_ref)
@@ -135,14 +136,15 @@ def synthesize_segment(session: Session, settings: Settings, segment: Segment, f
         raise GenerationError(str(e)) from e
     caps = engine.capabilities()
 
-    voice = session.get(Voice, project.voice_id) if project.voice_id else None
+    voice = voice_for(session, project, segment)
     ref, emo_ref = _references(voice, segment, caps)
     if segment.emo_mode not in caps.emo_modes:
         raise GenerationError(
             f"当前引擎 {engine.name} 不支持「{EMO_MODE_LABELS.get(segment.emo_mode, segment.emo_mode)}」情绪方式，"
             "请把这一段的情绪改回「按风格参考录音」")
     if caps.requires_reference and ref is None:
-        raise GenerationError("该引擎需要参考音频，请先为文稿选择音色并上传参考片段")
+        who = f"角色「{session.get(Role, segment.role_id).name}」" if segment.role_id and session.get(Role, segment.role_id) else "文稿"
+        raise GenerationError(f"该引擎需要参考音频，请先为{who}选择音色并上传参考片段")
     if caps.requires_reference_text and ref is not None and not ref.transcript.strip():
         raise GenerationError("该引擎需要参考音频的逐字稿")
 
@@ -253,6 +255,8 @@ def create_job(session: Session, project: Project, segment_ids: list[int] | None
     segs = [s for s in project.segments if segment_ids is None or s.id in segment_ids]
     if not segs:
         raise GenerationError("没有可生成的片段")
+    if any(s.role_id for s in segs) and (missing := missing_voices(session, project, segs)):
+        raise GenerationError(f"{'、'.join(missing)}还没有音色，请先在角色面板里选择")
     job = Job(project_id=project.id, status="queued", force=force, total=len(segs))
     session.add(job)
     session.flush()

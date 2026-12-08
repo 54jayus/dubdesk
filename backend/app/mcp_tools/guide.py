@@ -4,7 +4,7 @@ from __future__ import annotations
 
 INSTRUCTIONS = """你正在操作 DubDesk（本地部署的 AI 配音工作台）：文稿 → 分段预处理（断句、语气、语速、停顿、读音）→ 用克隆音色合成 → 自动质检 → 人工试听与导出。
 推荐流程：list_projects / get_project 了解现状 → 按 get_guide(topic="preprocess") 的规则分段 → 对全文调用一次 preview_reading → set_segments 一次写回 → 用户在网页上检查，或用 generate 生成 → 用户试听后用 export_package 导出交付包。
-第一次处理文稿前先调用 get_guide(topic="preprocess")。不确定某段怎么读时，用 preview_reading 查看系统实际会送给模型朗读的文本。
+第一次处理文稿前先调用 get_guide(topic="preprocess")；情景剧（多角色）再看 get_guide(topic="drama")。不确定某段怎么读时，用 preview_reading 查看系统实际会送给模型朗读的文本。
 会删除已生成音频的操作，必须先征得用户同意再带确认参数重试；用户拒绝后不要重复发起。"""
 
 GUIDE: dict[str, str] = {
@@ -49,6 +49,15 @@ notes：提醒人工校对的事项（读音拿不准、公式有歧义），没
 - 锁定了没有提示的位置，会在 unhinted_locks 里列出，并标为需要试听；没有可靠依据的锁定请清除。
 - 不要锁轻声（拼音带 5，「的」以外）：模型按上下文自然会读轻，锁定反而读怪（试用中「左边的」锁成 bian5 de5 后声调怪异）。
 - set_segments 的返回已包含写入后的每段朗读文本、读音标注和提示（segments），不需要再 get_project 核对。""",
+    "drama": """# 情景剧（kind=drama）
+- 新建时 create_project(kind="drama")，已有文稿用 update_project(kind="drama")。原文里「张三：台词」「李四（小声）：台词」会自动识别成角色。
+- 角色（role）：每个角色一个音色。文稿在项目里时，角色建在项目上，同一部剧各集共用，配一次音色就行。list_roles 查看，set_role 新建 / 改音色 / 改名。
+- 旁白（没有说话人的叙述）用文稿自己的 voice_id，片段不填 role。
+- set_segments：每段写 role（角色名），text 只写台词，不要带「张三：」；说话人标记、单独一行的（舞台说明）不用念，省略不算遗漏。
+  同一句台词里的（小声）这类说明：不念，改成这一段的 emotion_text（「压低声音说」）。一段只属于一个角色，换人就分段。
+- 新出现的角色会自动新建，但没有音色：返回里 next 会列出来。音色要问用户选（list_voices），不要自己指定；然后用 set_role 设置。
+- 所有用到的角色都有音色后才能 generate；导出时 manifest 每段带 speaker（角色名，旁白为 null）。
+- 台词的情绪用 emotion / emotion_text（见 preprocess 主题）；对白之间的停顿一般 300–600，抢话可以更短。""",
     "pronunciation": """# 读音
 - 多音字默认由 TTS 模型按上下文判断，常见词基本正确。
 - 片段级标注（set_segments / update_segment 的 pronunciations）：只影响这一段。

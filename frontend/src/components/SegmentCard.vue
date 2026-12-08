@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { api, EMO_MODE_LABELS, emotionSummary, errorMessage, needsListening, QC_LABELS, STATUS_LABELS, STYLE_LABELS, type EmoMode, type RiskHint, type Segment, type SegmentAudio, type SegmentPatch, type Style } from '../api/client'
+import { api, EMO_MODE_LABELS, emotionSummary, errorMessage, needsListening, QC_LABELS, STATUS_LABELS, STYLE_LABELS, type EmoMode, type RiskHint, type Role, type Segment, type SegmentAudio, type SegmentPatch, type Style } from '../api/client'
 import { buildSegmentPieces, type QCDiff } from '../segmentPieces'
 import { pinyinMarks, toast } from '../ui'
 import AudioPlayer from './AudioPlayer.vue'
 import EmotionEditor from './EmotionEditor.vue'
 
-const props = defineProps<{ segment: Segment; locked: boolean; pinyinSupported: boolean; current?: boolean }>()
+/** roles：情景剧文稿传入角色列表，显示「谁说」；讲课文稿不传 */
+const props = defineProps<{ segment: Segment; locked: boolean; pinyinSupported: boolean; current?: boolean; roles?: Role[] | null }>()
 const emit = defineEmits<{ updated: [Segment]; regenerate: [Segment]; error: [string]; ended: [Segment]; played: [Segment] }>()
 
 const STYLE_EMOTION: Record<string, string> = {
@@ -178,6 +179,12 @@ function setStyle(e: Event) {
   patch({ style, emotion: STYLE_EMOTION[style] })
 }
 
+function setRole(e: Event) {
+  const v = (e.target as HTMLSelectElement).value
+  patch({ role_id: v ? Number(v) : null })
+}
+const roleIndex = computed(() => props.roles?.findIndex((r) => r.id === props.segment.role_id) ?? -1)
+
 function removePron(word: string) {
   patch({ pronunciations: props.segment.pronunciations.filter((p) => p.word !== word) })
 }
@@ -266,6 +273,19 @@ const fmtTime = (s: string) => new Date(s).toLocaleTimeString('zh-CN', { hour12:
       <span v-if="segment.audio_stale" class="badge warning" title="文字、读音、语气、语速或音色改过，当前音频还是旧的；重新生成后才会用到新的设置">待重新生成</span>
       <span v-else-if="segment.qc_state" class="badge" :class="`qc-${segment.qc_state}`" :title="asr ? `识别：${asr.text}` : ''">{{ QC_LABELS[segment.qc_state] }}</span>
       <span v-if="listened && !segment.audio_stale" class="badge ok plain">✓ 已听</span>
+      <select
+        v-if="roles"
+        class="speaker"
+        :class="roleIndex >= 0 ? `role-${roleIndex % 6}` : 'narrator'"
+        :value="segment.role_id ?? ''"
+        :disabled="locked"
+        aria-label="说话人"
+        title="谁说这一段；改了之后需要重新生成"
+        @change="setRole"
+      >
+        <option value="">旁白</option>
+        <option v-for="r in roles" :key="r.id" :value="r.id">{{ r.name }}{{ r.voice_id ? '' : '（未选音色）' }}</option>
+      </select>
       <select :value="segment.style" :disabled="locked" aria-label="语气" @change="setStyle">
         <option v-for="(label, key) in STYLE_LABELS" :key="key" :value="key">{{ label }}</option>
       </select>
@@ -404,6 +424,14 @@ const fmtTime = (s: string) => new Date(s).toLocaleTimeString('zh-CN', { hour12:
 .seg.current { box-shadow: 0 0 0 2px var(--ink); }
 .idx { font-family: var(--font-serif); font-size: 18px; min-width: 28px; color: var(--faint); }
 select { padding: 2px 6px; }
+.speaker { font-weight: 600; border-left-width: 3px; }
+.speaker.narrator { color: var(--muted); font-weight: normal; }
+.speaker.role-0 { border-left-color: #c2410c; }
+.speaker.role-1 { border-left-color: #1d4ed8; }
+.speaker.role-2 { border-left-color: #15803d; }
+.speaker.role-3 { border-left-color: #7e22ce; }
+.speaker.role-4 { border-left-color: #b45309; }
+.speaker.role-5 { border-left-color: #0e7490; }
 .spoken { padding: 2px 0; line-height: 1.9; font-size: 13.5px; }
 .prons { gap: 6px; }
 .audio-row .seg-player { flex: 0 1 320px; min-width: 220px; }

@@ -16,17 +16,22 @@
       "properties": {
         "id": { "type": "integer" },
         "title": { "type": "string" },
+        "kind": { "enum": ["lecture", "drama"], "description": "讲课（单人）/ 情景剧（多角色）；旧版导出没有这个字段，按 lecture 处理" },
         "subject": { "enum": ["general", "math", "electrical"] },
         "mode": { "enum": ["conservative", "natural"] },
-        "voice": {
-          "oneOf": [
-            { "type": "null" },
-            {
-              "type": "object",
-              "required": ["id", "name"],
-              "properties": { "id": { "type": "integer" }, "name": { "type": ["string", "null"] } }
-            }
-          ]
+        "voice": { "$ref": "#/$defs/voice", "description": "文稿的音色；情景剧里是旁白的音色" }
+      }
+    },
+    "roles": {
+      "description": "情景剧里说过话的角色，按第一次出场排序；讲课文稿为空数组（旧版导出没有这个字段）",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "voice", "segments"],
+        "properties": {
+          "name": { "type": "string" },
+          "voice": { "$ref": "#/$defs/voice" },
+          "segments": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "description": "这个角色说的片段 index" }
         }
       }
     },
@@ -74,6 +79,7 @@
           "pause_after": { "type": "number", "minimum": 0, "description": "之后的停顿秒数；最后一段为 0" },
           "text": { "type": "string", "description": "原文写法（IBQ=20μA），用于字幕和显示" },
           "spoken_text": { "type": "string", "description": "实际朗读的文本（I B Q等于二十微安）" },
+          "speaker": { "type": ["string", "null"], "description": "说这段的角色名（对应 roles[].name）；旁白和讲课为 null（旧版导出没有这个字段）" },
           "style": { "enum": ["explanation", "question", "emphasis", "example", "reasoning", "summary"] },
           "section": { "type": ["integer", "null"], "description": "所在节的 index；原文没有标记时为 null" },
           "file": { "type": "string", "pattern": "^segments/\\d{3,}\\.wav$" },
@@ -83,6 +89,18 @@
           }
         }
       }
+    }
+  },
+  "$defs": {
+    "voice": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "required": ["id", "name"],
+          "properties": { "id": { "type": "integer" }, "name": { "type": ["string", "null"] } }
+        }
+      ]
     }
   }
 }

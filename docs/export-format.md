@@ -29,8 +29,9 @@ DubDesk 把一篇文稿的配音结果导出为**交付包**：一个 zip，包�
   "version": 1,
   "generator": "DubDesk 0.1.0",
   "generated_at": "2026-12-06T08:00:00+00:00",
-  "project": { "id": 4, "title": "第13课 共射静态分析", "subject": "electrical", "mode": "conservative",
-               "voice": { "id": 2, "name": "倪海燕（内部测试）" } },
+  "project": { "id": 4, "title": "第13课 共射静态分析", "kind": "lecture", "subject": "electrical",
+               "mode": "conservative", "voice": { "id": 2, "name": "倪海燕（内部测试）" } },
+  "roles": [],
   "audio": { "file": "audio.wav", "sample_rate": 22050, "channels": 1, "duration": 272.083 },
   "subtitles": { "srt": "subtitles.srt" },
   "sections": [
@@ -40,7 +41,7 @@ DubDesk 把一篇文稿的配音结果导出为**交付包**：一个 zip，包�
   "segments": [
     { "index": 1, "id": 120, "start": 0.0, "end": 6.84, "pause_after": 0.6,
       "text": "同学们好，欢迎来到今天的微课课堂。", "spoken_text": "同学们好，欢迎来到今天的微课课堂。",
-      "style": "explanation", "section": 1, "file": "segments/001.wav", "qc": "pass" }
+      "speaker": null, "style": "explanation", "section": 1, "file": "segments/001.wav", "qc": "pass" }
   ]
 }
 ```
@@ -53,6 +54,9 @@ DubDesk 把一篇文稿的配音结果导出为**交付包**：一个 zip，包�
 | `segments[].pause_after` | 之后的停顿秒数，下一段的 `start` = 这一段的 `end` + `pause_after`；最后一段为 0 |
 | `segments[].text` | 原文写法（`IBQ=20μA`），用于字幕和显示 |
 | `segments[].spoken_text` | 实际朗读的文本（`I B Q等于二十微安`），用于核对读法 |
+| `project.kind` | `lecture` 讲课 / `drama` 情景剧（多角色）。`project.voice` 在情景剧里是旁白的音色 |
+| `roles` | 情景剧里说过话的角色，按第一次出场排序：`{name, voice, segments}`，`segments` 是这个角色说的片段 `index`；讲课为空数组 |
+| `segments[].speaker` | 说这段的角色名（对应 `roles[].name`），旁白和讲课为 `null` |
 | `segments[].section` | 所在节的 `index`；原文没有结构标记时为 `null` |
 | `segments[].qc` | 质检结论：`pass` 通过 / `retried` 重试后通过 / `review` 待确认 / `confirmed` 人工已确认 / `unchecked` 未回检 |
 | `sections` | 原文中独占一行的 `【…】` 标记（如 `【第 3 页】`）切出的节，见下文 |
@@ -68,6 +72,26 @@ DubDesk 把一篇文稿的配音结果导出为**交付包**：一个 zip，包�
 - 自然口语模式改写过、和原文对不上的片段，沿用前一段的页。
 - 没有片段的标记不出现，所以 `index` 可能不连续；以 `label` 显示、以 `index` 关联。
 - 网页校对用的 `GET /api/v1/projects/{id}` 也返回同样的分页（`sections[].segment_ids`），不含时间。
+
+### 情景剧（kind = drama）
+
+情景剧示例（片段只列出相关字段）：
+
+```json
+"roles": [
+  { "name": "张三", "voice": { "id": 3, "name": "男声A" }, "segments": [1, 3] },
+  { "name": "李四", "voice": { "id": 5, "name": "女声B" }, "segments": [2] }
+],
+"segments": [
+  { "index": 1, "speaker": "张三", "text": "你怎么才来？", "...": "..." },
+  { "index": 2, "speaker": "李四", "text": "路上堵车了。", "...": "..." },
+  { "index": 3, "speaker": "张三", "text": "算了，开始吧。", "...": "..." },
+  { "index": 4, "speaker": null, "text": "两人走进会议室。", "...": "..." }
+]
+```
+
+`text` 只有台词，不含「张三：」。字幕默认不带说话人，需要时按 `speaker` 自行加上。
+这些字段是后来增加的，`version` 仍为 1；旧版导出没有 `kind`、`roles`、`speaker`，按讲课处理。
 
 ### 字幕（subtitles.srt）
 

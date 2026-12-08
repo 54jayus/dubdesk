@@ -11,6 +11,7 @@ Style = Literal["explanation", "question", "emphasis", "example", "reasoning", "
 Mode = Literal["conservative", "natural"]
 Subject = Literal["general", "math", "electrical"]
 EmoMode = Literal["style", "vector", "text"]
+Kind = Literal["lecture", "drama"]  # 文稿类型：讲课 / 情景剧
 # 情绪向量：8 个 0–1 的权重，顺序 [高兴, 生气, 悲伤, 害怕, 厌恶, 低落, 惊讶, 平静]（engines.base.EMOTION_KEYS）
 EmoVector = Annotated[list[Annotated[float, Field(ge=0, le=1)]], Field(min_length=8, max_length=8)]
 EntryKind = Literal["pinyin", "reading"]
@@ -199,6 +200,9 @@ class Pronunciation(BaseModel):
 class SegmentDraft(BaseModel):
     text: str = Field(min_length=1)
     source_text: str = ""
+    # 说话人：role_id 优先；只给 role_name 时按名字找文稿可用的角色，没有就新建（不带音色）
+    role_id: int | None = None
+    role_name: str | None = Field(None, max_length=50)
     style: Style = "explanation"
     emotion: str = "calm"
     emo_mode: EmoMode = "style"
@@ -229,6 +233,7 @@ class PreprocessIn(BaseModel):
     mode: Mode = "conservative"
     use_llm: bool = True
     subject: Subject = "general"
+    kind: Kind = "lecture"  # drama：按「角色：台词」识别说话人
 
 
 class PreprocessOut(BaseModel):
@@ -301,6 +306,7 @@ class SegmentOut(ORM):
     idx: int
     text: str
     source_text: str
+    role_id: int | None = None
     style: str
     emotion: str
     emo_mode: EmoMode = "style"
@@ -324,6 +330,7 @@ class SegmentOut(ORM):
 
 class SegmentPatch(BaseModel):
     text: str | None = Field(None, min_length=1)
+    role_id: int | None = None  # 显式传 null 改为旁白
     style: Style | None = None
     emotion: str | None = None
     emo_mode: EmoMode | None = None
@@ -340,6 +347,7 @@ class SegmentPatch(BaseModel):
 class ProjectIn(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     original_text: str = ""
+    kind: Kind = "lecture"
     mode: Mode = "conservative"
     voice_id: int | None = None
     engine_id: str | None = None
@@ -351,6 +359,7 @@ class ProjectIn(BaseModel):
 class ProjectPatch(BaseModel):
     title: str | None = Field(None, min_length=1, max_length=200)
     original_text: str | None = None
+    kind: Kind | None = None
     mode: Mode | None = None
     voice_id: int | None = None
     engine_id: str | None = None
@@ -365,6 +374,7 @@ class ProjectSummary(ORM):
     voice_id: int | None
     engine_id: str | None
     group_id: int | None = None
+    kind: str = "lecture"
     subject: str = "general"
     created_at: datetime
     updated_at: datetime
@@ -428,8 +438,28 @@ class ProjectSection(BaseModel):
     segment_ids: list[int]  # 落在这一节的片段，按顺序
 
 
+class RoleOut(ORM):
+    id: int
+    name: str
+    voice_id: int | None
+    shared: bool = False  # 建在项目上、同项目各篇共用
+    segment_count: int = 0  # 这篇文稿里由它说的段数
+
+
+class RoleIn(BaseModel):
+    name: str = Field(min_length=1, max_length=50)
+    voice_id: int | None = None
+    shared: bool = True  # 文稿在项目里时，建在项目上供各篇共用；不在项目里时忽略
+
+
+class RolePatch(BaseModel):
+    name: str | None = Field(None, min_length=1, max_length=50)
+    voice_id: int | None = None  # 显式传 null 清除音色
+
+
 class ProjectOut(ProjectSummary):
     original_text: str
+    roles: list[RoleOut] = Field(default_factory=list)
     snapshots: list[SnapshotInfo] = Field(default_factory=list)
     qc_summary: QCSummary = Field(default_factory=QCSummary)
     sections: list[ProjectSection] = Field(default_factory=list)

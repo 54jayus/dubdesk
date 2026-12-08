@@ -21,6 +21,10 @@ export type ProjectPatch = S['ProjectPatch']
 export type Group = S['GroupOut']
 export type GroupSuggestion = S['GroupSuggestion']
 export type Segment = S['SegmentOut']
+export type Role = S['RoleOut']
+export type RoleIn = S['RoleIn']
+export type RolePatch = S['RolePatch']
+export type Kind = NonNullable<S['ProjectIn']['kind']>
 export type SegmentPatch = S['SegmentPatch']
 export type SegmentAudio = S['SegmentAudioOut']
 export type Job = S['JobOut']
@@ -36,6 +40,8 @@ export type GeneralPatch = S['GeneralPatch']
 export type LlmProbeResult = S['LlmProbeResult']
 export type SnapshotInfo = S['SnapshotInfo']
 export type EntryKind = NonNullable<S['DictEntryIn']['kind']>
+
+export const KIND_LABELS: Record<string, string> = { lecture: '讲课', drama: '情景剧' }
 
 export const STYLE_LABELS: Record<string, string> = {
   explanation: '讲解',
@@ -207,8 +213,8 @@ export const api = {
   },
 
   text: {
-    preprocess: (text: string, mode: Mode, use_llm: boolean, subject: Subject) =>
-      req<PreprocessOut>('POST', '/text/preprocess', { text, mode, use_llm, subject }),
+    preprocess: (text: string, mode: Mode, use_llm: boolean, subject: Subject, kind: Kind = 'lecture') =>
+      req<PreprocessOut>('POST', '/text/preprocess', { text, mode, use_llm, subject, kind }),
   },
 
   groups: {
@@ -232,6 +238,10 @@ export const api = {
     generate: (id: number, segment_ids: number[] | null = null, force = false) =>
       req<Job>('POST', `/projects/${id}/generate`, { segment_ids, force }),
     jobs: (id: number) => req<Job[]>('GET', `/projects/${id}/jobs${q({ limit: 5 })}`),
+    roles: (id: number) => req<Role[]>('GET', `/projects/${id}/roles`),
+    createRole: (id: number, body: RoleIn) => req<Role>('POST', `/projects/${id}/roles`, body),
+    updateRole: (id: number, roleId: number, body: RolePatch) => req<Role>('PATCH', `/projects/${id}/roles/${roleId}`, body),
+    removeRole: (id: number, roleId: number) => req<void>('DELETE', `/projects/${id}/roles/${roleId}`),
     export: (id: number, format: ExportFormat, title: string) =>
       download(
         'POST',

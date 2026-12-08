@@ -370,6 +370,51 @@ export interface paths {
         patch: operations["update_project_api_v1_projects__project_id__patch"];
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/roles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Roles
+         * @description 文稿能用的角色：所在项目的角色（各篇共用）+ 文稿自己的角色。
+         */
+        get: operations["list_roles_api_v1_projects__project_id__roles_get"];
+        put?: never;
+        /** Create Role */
+        post: operations["create_role_api_v1_projects__project_id__roles_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/roles/{role_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Role
+         * @description 删除角色，用到它的片段改为旁白（项目共用的角色对同项目各篇都生效）。
+         */
+        delete: operations["delete_role_api_v1_projects__project_id__roles__role_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Role
+         * @description 改名、换音色。项目共用的角色改了，同项目各篇都跟着变（已生成的音频会显示待重新生成）。
+         */
+        patch: operations["update_role_api_v1_projects__project_id__roles__role_id__patch"];
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/segments": {
         parameters: {
             query?: never;
@@ -1433,6 +1478,12 @@ export interface components {
              * @enum {string}
              */
             subject?: "general" | "math" | "electrical";
+            /**
+             * Kind
+             * @default lecture
+             * @enum {string}
+             */
+            kind?: "lecture" | "drama";
         };
         /** PreprocessOut */
         PreprocessOut: {
@@ -1452,6 +1503,12 @@ export interface components {
              * @default
              */
             original_text?: string;
+            /**
+             * Kind
+             * @default lecture
+             * @enum {string}
+             */
+            kind?: "lecture" | "drama";
             /**
              * Mode
              * @default conservative
@@ -1490,6 +1547,11 @@ export interface components {
             engine_id: string | null;
             /** Group Id */
             group_id?: number | null;
+            /**
+             * Kind
+             * @default lecture
+             */
+            kind?: string;
             /**
              * Subject
              * @default general
@@ -1543,6 +1605,11 @@ export interface components {
             /** Group Id */
             group_id?: number | null;
             /**
+             * Kind
+             * @default lecture
+             */
+            kind?: string;
+            /**
              * Subject
              * @default general
              */
@@ -1571,6 +1638,8 @@ export interface components {
             exported_at?: string | null;
             /** Original Text */
             original_text: string;
+            /** Roles */
+            roles?: components["schemas"]["RoleOut"][];
             /** Snapshots */
             snapshots?: components["schemas"]["SnapshotInfo"][];
             qc_summary?: components["schemas"]["QCSummary"];
@@ -1586,6 +1655,8 @@ export interface components {
             title?: string | null;
             /** Original Text */
             original_text?: string | null;
+            /** Kind */
+            kind?: ("lecture" | "drama") | null;
             /** Mode */
             mode?: ("conservative" | "natural") | null;
             /** Voice Id */
@@ -1681,6 +1752,44 @@ export interface components {
             /** Locks */
             locks?: components["schemas"]["Pronunciation"][];
         };
+        /** RoleIn */
+        RoleIn: {
+            /** Name */
+            name: string;
+            /** Voice Id */
+            voice_id?: number | null;
+            /**
+             * Shared
+             * @default true
+             */
+            shared?: boolean;
+        };
+        /** RoleOut */
+        RoleOut: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Voice Id */
+            voice_id: number | null;
+            /**
+             * Shared
+             * @default false
+             */
+            shared?: boolean;
+            /**
+             * Segment Count
+             * @default 0
+             */
+            segment_count?: number;
+        };
+        /** RolePatch */
+        RolePatch: {
+            /** Name */
+            name?: string | null;
+            /** Voice Id */
+            voice_id?: number | null;
+        };
         /** SegmentAudioOut */
         SegmentAudioOut: {
             /** Id */
@@ -1729,6 +1838,10 @@ export interface components {
              * @default
              */
             source_text?: string;
+            /** Role Id */
+            role_id?: number | null;
+            /** Role Name */
+            role_name?: string | null;
             /**
              * Style
              * @default explanation
@@ -1780,6 +1893,8 @@ export interface components {
             text: string;
             /** Source Text */
             source_text: string;
+            /** Role Id */
+            role_id?: number | null;
             /** Style */
             style: string;
             /** Emotion */
@@ -1831,6 +1946,8 @@ export interface components {
         SegmentPatch: {
             /** Text */
             text?: string | null;
+            /** Role Id */
+            role_id?: number | null;
             /** Style */
             style?: ("explanation" | "question" | "emphasis" | "example" | "reasoning" | "summary") | null;
             /** Emotion */
@@ -2910,6 +3027,138 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProjectOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_roles_api_v1_projects__project_id__roles_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_role_api_v1_projects__project_id__roles_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RoleIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_role_api_v1_projects__project_id__roles__role_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: number;
+                role_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_role_api_v1_projects__project_id__roles__role_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: number;
+                role_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RolePatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleOut"];
                 };
             };
             /** @description Validation Error */

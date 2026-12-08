@@ -47,16 +47,27 @@ from app.core.config import APP_VERSION, get_settings
 from app.core.db import session_scope
 from app.engines.base import DEFAULT_EMO_WEIGHT, EMOTION_KEYS
 from app.mcp_tools.guide import GUIDE, INSTRUCTIONS
-from app.models import Job, Project, ProjectGroup, PronunciationEntry, Segment, Voice
-from app.schemas import ProjectIn, ProjectPatch, Pronunciation, SegmentDraft, SegmentPatch, VoiceIn
+from app.models import Job, Project, ProjectGroup, PronunciationEntry, Role, Segment, Voice
+from app.schemas import (
+    ProjectIn,
+    ProjectPatch,
+    Pronunciation,
+    RoleIn,
+    RolePatch,
+    SegmentDraft,
+    SegmentPatch,
+    VoiceIn,
+)
 from app.services import app_settings
 from app.services import export as export_service
+from app.services import roles as roles_service
 from app.services.dictionary import check_entry, load_dictionary
 from app.services.qc.risk import risk_hints
 from app.services.text import fidelity
 from app.services.text.pipeline import clean, finalize, find_headings, preprocess, strip_markers
 from app.services.text.pronunciation import normalize_pinyin, validate_pinyin
 from app.services.text.segmenter import STYLE_EMOTION
+from app.services.text.speakers import removable_parts
 
 log = logging.getLogger(__name__)
 
@@ -70,6 +81,8 @@ EMOTION_TEXT_DESC = "用一句话描述情绪（如「压着火气、咬牙说�
 EMOTION_WEIGHT_DESC = (f"情绪强度 0–1。不填用默认：按风格参考录音 {DEFAULT_EMO_WEIGHT['style']}，"
                        f"向量和文字描述 {DEFAULT_EMO_WEIGHT['vector']}；太大容易失真、音色变样")
 Subject = Literal["general", "math", "electrical"]
+Kind = Literal["lecture", "drama"]
+KIND_DESC = "lecture 讲课（单人）/ drama 情景剧（按「角色：台词」分角色，每个角色一个音色）"
 
 
 # ---- 调用记录（网页「AI 接入」里显示最近的调用） -------------------------------
@@ -159,6 +172,8 @@ def _segment_brief(session: Any, seg: Segment) -> dict[str, Any]:
         "style": seg.style, "speed": seg.speed, "pause_after_ms": seg.pause_after_ms,
         "status": seg.status,
     }
+    if seg.role_id and (role := session.get(Role, seg.role_id)):
+        item["role"] = role.name
     if emo := _emotion_brief(seg):
         item["emotion"] = emo
     if seg.pronunciations:
@@ -181,10 +196,13 @@ def _segment_brief(session: Any, seg: Segment) -> dict[str, Any]:
 def _project_brief(session: Any, p: Project, include_text: bool = True) -> dict[str, Any]:
     out = projects_api._project_out(session, p)
     data: dict[str, Any] = {
-        "id": p.id, "title": p.title, "group_id": p.group_id, "mode": p.mode, "subject": p.subject, "voice_id": p.voice_id,
-        "segment_count": len(p.segments), "qc_summary": out.qc_summary.model_dump(),
+        "id": p.id, "title": p.title, "group_id": p.group_id, "kind": p.kind, "mode": p.mode, "subject": p.subject,
+        "voice_id": p.voice_id, "segment_count": len(p.segments), "qc_summary": out.qc_summary.model_dump(),
         "web_path": f"/projects/{p.id}",
     }
+    if out.roles:
+        data["roles"] = [{"id": r.id, "name": r.name, "voice_id": r.voice_id, "shared": r.shared,
+                          "segment_count": r.segment_count} for r in out.roles]
     if include_text:
         data["original_text"] = p.original_text
     data["segments"] = [_segment_brief(session, s) for s in p.segments]
@@ -194,6 +212,8 @@ def _project_brief(session: Any, p: Project, include_text: bool = True) -> dict[
 # ---- 工具参数 ---------------------------------------------------------------
 class SegmentInput(BaseModel):
     text: str = Field(min_length=1, max_length=500, description="这一段的原文（数字、公式、单位保持原写法）")
+    role: str | None = Field(None, max_length=50, description=(
+        "情景剧：说这段的角色名（不要把「张三：」写进 text）；旁白不填。没有的角色会自动新建，之后让用户选音色"))
     style: Style = Field("explanation", description="语气风格")
     speed: float = Field(1.0, ge=0.8, le=1.2, description="语速，默认 1.0")
     pause_after_ms: int = Field(500, ge=0, le=3000, description="这一段之后的停顿（毫秒）")
@@ -263,7 +283,7 @@ def _drafts(
         warns = [*warns, *[f"{UNHINTED_LOCK_PREFIX}AI 锁定了系统没有提示的读音「{lk['word']}」= {lk['pinyin']}，"
                            "锁定可能让声调变怪，请重点听；不需要就清除锁定" for lk in loose]]
         drafts.append(SegmentDraft(
-            text=synth, source_text=source, style=seg.style, emotion=STYLE_EMOTION[seg.style],
+            text=synth, source_text=source, role_name=seg.role, style=seg.style, emotion=STYLE_EMOTION[seg.style],
             **_emotion_fields(seg.emotion, seg.emotion_text, seg.emotion_weight),
             speed=seg.speed, pause_after_ms=seg.pause_after_ms,
             pronunciations=[Pronunciation(**p) for p in merged],
@@ -297,8 +317,8 @@ def _register_tools(srv: MCPServer) -> None:
     @srv.tool(title="查看操作指南", annotations=ro)
     @_logged
     def get_guide(
-        topic: Annotated[Literal["overview", "preprocess", "pronunciation", "review"], Field(
-            description="overview 概览 / preprocess 分段预处理规则 / pronunciation 读音 / review 质检与试听")] = "preprocess",
+        topic: Annotated[Literal["overview", "preprocess", "drama", "pronunciation", "review"], Field(
+            description="overview 概览 / preprocess 分段预处理规则 / drama 情景剧多角色 / pronunciation 读音 / review 质检与试听")] = "preprocess",
     ) -> str:
         """DubDesk 操作指南。第一次分段预处理前必须先读 preprocess。"""
         return GUIDE[topic]
@@ -366,16 +386,20 @@ def _register_tools(srv: MCPServer) -> None:
         mode: Annotated[Mode, Field(description="conservative 逐字保留 / natural 允许口语化")] = "conservative",
         voice_id: Annotated[int | None, Field(description="音色编号，可用 list_voices 查看；可稍后在网页上选")] = None,
         group_id: Annotated[int | None, Field(description="归到哪个项目（list_groups 查看，没有可先 create_group）")] = None,
+        kind: Annotated[Kind, Field(description=KIND_DESC)] = "lecture",
     ) -> dict[str, Any]:
         """新建文稿，先按规则自动分段（可立即生成）。之后建议按 get_guide(preprocess) 的规则重新分段并用 set_segments 写回。"""
         with session_scope() as s:
-            result = preprocess(text, mode, False, get_settings(), load_dictionary(s), subject=subject)
+            result = preprocess(text, mode, False, get_settings(), load_dictionary(s), subject=subject, kind=kind)
             drafts = [SegmentDraft(**seg.__dict__) for seg in result.segments]
             body = ProjectIn(title=title, original_text=text, mode=mode, voice_id=voice_id, subject=subject,
-                             group_id=group_id, segments=drafts)
+                             group_id=group_id, kind=kind, segments=drafts)
             out = projects_api.create_project(body, s)
-            return {"id": out.id, "title": out.title, "segment_count": len(out.segments), "web_path": f"/projects/{out.id}",
-                    "warnings": result.warnings}
+            res: dict[str, Any] = {"id": out.id, "title": out.title, "kind": out.kind, "segment_count": len(out.segments),
+                                   "web_path": f"/projects/{out.id}", "warnings": result.warnings}
+            if out.roles:
+                res["roles"] = [{"id": r.id, "name": r.name, "voice_id": r.voice_id} for r in out.roles]
+            return res
 
     @srv.tool(title="写回分段", annotations=destructive)
     @_logged
@@ -394,6 +418,8 @@ def _register_tools(srv: MCPServer) -> None:
             source, _markers = strip_markers(p.original_text)
             source = clean(source)
             headings = [h for h, _kind in find_headings(p.original_text)]  # 单独成行的页面名称、章节标题可以省略
+            if p.kind == "drama":
+                headings += removable_parts(source)  # 「张三：」这类说话人标记、（舞台说明）不用念
             texts = [seg.text for seg in segments]
             if source:
                 problems = fidelity.check(source, texts, mode_, optional=headings)
@@ -413,7 +439,8 @@ def _register_tools(srv: MCPServer) -> None:
                 p.mode = mode
             if not p.original_text:
                 p.original_text = "\n".join(texts)
-            projects_api.replace_project_segments(s, p, drafts, "ai")
+            created: list[Role] = []
+            projects_api.replace_project_segments(s, p, drafts, "ai", created)
             warnings = [w for d in drafts for w in d.warnings
                         if not w.startswith(("AI 提示", UNHINTED_LOCK_PREFIX))]
             ordered = sorted(p.segments, key=lambda x: x.idx)
@@ -430,6 +457,10 @@ def _register_tools(srv: MCPServer) -> None:
                              for seg in ordered],
             }
             nexts = []
+            if created:
+                out["new_roles"] = [{"id": r.id, "name": r.name} for r in created]
+            if missing := roles_service.missing_voices(s, p, ordered):
+                nexts.append(f"{'、'.join(missing)}还没有音色：请问用户每个角色用哪个音色（list_voices），再用 set_role 设置")
             if skipped:
                 out["skipped_pronunciations"] = [{"segment_id": ids[i], "index": i, "problem": err} for i, err in skipped]
                 nexts.append("这几条读音标注未采用，需要的话用 update_segment 单独修正，不要重发全部分段")
@@ -454,6 +485,7 @@ def _register_tools(srv: MCPServer) -> None:
         emotion_text: Annotated[str | None, Field(max_length=200, description=EMOTION_TEXT_DESC + "；传了就改用文字描述方式")] = None,
         emotion_weight: Annotated[float | None, Field(ge=0, le=1, description=EMOTION_WEIGHT_DESC)] = None,
         reset_emotion: Annotated[bool, Field(description="恢复默认：按风格参考录音、默认强度")] = False,
+        role: Annotated[str | None, Field(max_length=50, description="情景剧：改成哪个角色说；\"\" 改成旁白；没有的角色会新建")] = None,
     ) -> dict[str, Any]:
         """修改单个片段。改原文后自动重新规范化；已生成的音频保留为历史版本，需要重新 generate。"""
         with session_scope() as s:
@@ -474,6 +506,9 @@ def _register_tools(srv: MCPServer) -> None:
                     raise ToolError("reset_emotion 不能和 emotion / emotion_text / emotion_weight 一起用")
                 data.update(emo_mode="style", emo_weight=None)
             data.update(_emotion_fields(emotion, emotion_text, emotion_weight))
+            if role is not None:
+                p = projects_api._get_project(s, seg.project_id)
+                data["role_id"] = roles_service.resolve_role(s, p, role, None)
             if not data:
                 raise ToolError("没有要修改的内容")
             projects_api.update_segment(segment_id, SegmentPatch(**data), s)
@@ -598,15 +633,57 @@ def _register_tools(srv: MCPServer) -> None:
         voice_id: int | None = None,
         subject: Subject | None = None,
         mode: Mode | None = None,
+        kind: Annotated[Kind | None, Field(description=KIND_DESC)] = None,
     ) -> dict[str, Any]:
-        """修改文稿标题、音色、内容领域或模式。"""
-        data = {k: v for k, v in {"title": title, "voice_id": voice_id, "subject": subject, "mode": mode}.items()
-                if v is not None}
+        """修改文稿标题、音色（情景剧里是旁白的音色）、内容领域、模式或类型。"""
+        data = {k: v for k, v in {"title": title, "voice_id": voice_id, "subject": subject, "mode": mode,
+                                  "kind": kind}.items() if v is not None}
         if not data:
             raise ToolError("没有要修改的内容")
         with session_scope() as s:
             out = projects_api.update_project(project_id, ProjectPatch(**data), s)
-            return {"id": out.id, "title": out.title, "voice_id": out.voice_id, "subject": out.subject, "mode": out.mode}
+            return {"id": out.id, "title": out.title, "kind": out.kind, "voice_id": out.voice_id,
+                    "subject": out.subject, "mode": out.mode}
+
+    @srv.tool(title="列出角色", annotations=ro)
+    @_logged
+    def list_roles(project_id: int) -> list[dict[str, Any]]:
+        """情景剧文稿能用的角色：名字、音色、是否项目共用（同项目各篇共用）、本篇里说了几段。"""
+        with session_scope() as s:
+            voices = {v.id: v.name for v in s.scalars(select(Voice)).all()}
+            return [{"id": r.id, "name": r.name, "voice_id": r.voice_id, "voice": voices.get(r.voice_id or 0),
+                     "shared": r.shared, "segment_count": r.segment_count}
+                    for r in projects_api.list_roles(project_id, s)]
+
+    @srv.tool(title="设置角色", annotations=rw)
+    @_logged
+    def set_role(
+        project_id: int,
+        name: Annotated[str, Field(min_length=1, max_length=50, description="角色名；没有就新建")],
+        voice_id: Annotated[int | None, Field(description="角色的音色（list_voices 查看）；不填则不改")] = None,
+        new_name: Annotated[str | None, Field(min_length=1, max_length=50, description="改名")] = None,
+    ) -> dict[str, Any]:
+        """新建角色或修改角色的音色、名字。文稿在项目里时，新角色建在项目上，同项目各篇共用。
+        换了音色的角色，已生成的音频会显示待重新生成。音色要由用户决定，不要自己随便指定。"""
+        with session_scope() as s:
+            p = projects_api._get_project(s, project_id)
+            role = roles_service.find_role(s, p, name)
+            if role is None:
+                if new_name:
+                    raise ToolError(f"没有角色「{name}」，不能改名；新建角色直接用 name")
+                out = projects_api.create_role(project_id, RoleIn(name=name, voice_id=voice_id), s)
+                created = True
+            else:
+                patch: dict[str, Any] = {}
+                if voice_id is not None:
+                    patch["voice_id"] = voice_id
+                if new_name:
+                    patch["name"] = new_name
+                if not patch:
+                    raise ToolError("没有要修改的内容")
+                out = projects_api.update_role(project_id, role.id, RolePatch(**patch), s)
+                created = False
+            return {"id": out.id, "name": out.name, "voice_id": out.voice_id, "shared": out.shared, "created": created}
 
     @srv.tool(title="生成语音", annotations=rw)
     @_logged
@@ -618,8 +695,11 @@ def _register_tools(srv: MCPServer) -> None:
         """提交生成任务（GPU 串行执行，自动质检）。返回任务编号，用 get_job 查看进度。文稿须先设置音色。"""
         with session_scope() as s:
             p = projects_api._get_project(s, project_id)
-            if p.voice_id is None:
-                raise ToolError("文稿还没有设置音色：先用 list_voices 查看，再用 update_project 设置 voice_id")
+            targets = [seg for seg in p.segments if segment_ids is None or seg.id in segment_ids]
+            if missing := roles_service.missing_voices(s, p, targets):
+                raise ToolError(
+                    f"{'、'.join(missing)}还没有音色：先用 list_voices 查看，旁白用 update_project 设置 voice_id，"
+                    "角色用 set_role 设置 voice_id")
             job = projects_api._submit(s, p, segment_ids, force)
             return {"job_id": job.id, "total": job.total, "status": job.status}
 

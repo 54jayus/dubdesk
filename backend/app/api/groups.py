@@ -16,6 +16,7 @@ from app.core.auth import require_auth
 from app.core.db import get_session
 from app.models import Project, ProjectGroup
 from app.schemas import GroupIn, GroupOut, GroupSuggestion, ProjectsMove
+from app.services.roles import unshare_group_roles
 
 router = APIRouter(tags=["groups"], dependencies=[Depends(require_auth)])
 
@@ -85,6 +86,7 @@ def rename_group(group_id: int, body: GroupIn, session: Session = Depends(get_se
 def delete_group(group_id: int, session: Session = Depends(get_session)) -> None:
     """删除项目，里面的文稿保留，变为未分组。"""
     g = get_group(session, group_id)
+    unshare_group_roles(session, g.id)  # 项目上的角色复制到各篇文稿上，说话人和音色不丢
     move_projects(session, [p.id for p in session.scalars(select(Project).where(Project.group_id == g.id))], None)
     session.delete(g)
     session.commit()

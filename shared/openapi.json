@@ -1169,6 +1169,208 @@
         }
       }
     },
+    "/api/v1/projects/{project_id}/roles": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "List Roles",
+        "description": "文稿能用的角色：所在项目的角色（各篇共用）+ 文稿自己的角色。",
+        "operationId": "list_roles_api_v1_projects__project_id__roles_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RoleOut"
+                  },
+                  "title": "Response List Roles Api V1 Projects  Project Id  Roles Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Create Role",
+        "operationId": "create_role_api_v1_projects__project_id__roles_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoleIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/roles/{role_id}": {
+      "patch": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Update Role",
+        "description": "改名、换音色。项目共用的角色改了，同项目各篇都跟着变（已生成的音频会显示待重新生成）。",
+        "operationId": "update_role_api_v1_projects__project_id__roles__role_id__patch",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "role_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Role Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RolePatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Delete Role",
+        "description": "删除角色，用到它的片段改为旁白（项目共用的角色对同项目各篇都生效）。",
+        "operationId": "delete_role_api_v1_projects__project_id__roles__role_id__delete",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "role_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Role Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/projects/{project_id}/segments": {
       "put": {
         "tags": [
@@ -4041,6 +4243,15 @@
             ],
             "title": "Subject",
             "default": "general"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "lecture",
+              "drama"
+            ],
+            "title": "Kind",
+            "default": "lecture"
           }
         },
         "type": "object",
@@ -4090,6 +4301,15 @@
             "type": "string",
             "title": "Original Text",
             "default": ""
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "lecture",
+              "drama"
+            ],
+            "title": "Kind",
+            "default": "lecture"
           },
           "mode": {
             "type": "string",
@@ -4204,6 +4424,11 @@
             ],
             "title": "Group Id"
           },
+          "kind": {
+            "type": "string",
+            "title": "Kind",
+            "default": "lecture"
+          },
           "subject": {
             "type": "string",
             "title": "Subject",
@@ -4312,6 +4537,11 @@
             ],
             "title": "Group Id"
           },
+          "kind": {
+            "type": "string",
+            "title": "Kind",
+            "default": "lecture"
+          },
           "subject": {
             "type": "string",
             "title": "Subject",
@@ -4352,6 +4582,13 @@
           "original_text": {
             "type": "string",
             "title": "Original Text"
+          },
+          "roles": {
+            "items": {
+              "$ref": "#/components/schemas/RoleOut"
+            },
+            "type": "array",
+            "title": "Roles"
           },
           "snapshots": {
             "items": {
@@ -4420,6 +4657,21 @@
               }
             ],
             "title": "Original Text"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "lecture",
+                  "drama"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
           },
           "mode": {
             "anyOf": [
@@ -4659,6 +4911,107 @@
         ],
         "title": "RiskHint"
       },
+      "RoleIn": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 50,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "voice_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voice Id"
+          },
+          "shared": {
+            "type": "boolean",
+            "title": "Shared",
+            "default": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "RoleIn"
+      },
+      "RoleOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "voice_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voice Id"
+          },
+          "shared": {
+            "type": "boolean",
+            "title": "Shared",
+            "default": false
+          },
+          "segment_count": {
+            "type": "integer",
+            "title": "Segment Count",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "voice_id"
+        ],
+        "title": "RoleOut"
+      },
+      "RolePatch": {
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 50,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "voice_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voice Id"
+          }
+        },
+        "type": "object",
+        "title": "RolePatch"
+      },
       "SegmentAudioOut": {
         "properties": {
           "id": {
@@ -4766,6 +5119,29 @@
             "type": "string",
             "title": "Source Text",
             "default": ""
+          },
+          "role_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role Id"
+          },
+          "role_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role Name"
           },
           "style": {
             "type": "string",
@@ -4884,6 +5260,17 @@
           "source_text": {
             "type": "string",
             "title": "Source Text"
+          },
+          "role_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role Id"
           },
           "style": {
             "type": "string",
@@ -5046,6 +5433,17 @@
               }
             ],
             "title": "Text"
+          },
+          "role_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role Id"
           },
           "style": {
             "anyOf": [
