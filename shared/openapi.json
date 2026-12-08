@@ -4291,6 +4291,20 @@
             "type": "array",
             "title": "Warnings"
           },
+          "emo_vector": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Emo Vector"
+          },
           "qc": {
             "additionalProperties": true,
             "type": "object",
@@ -4352,6 +4366,53 @@
             "title": "Emotion",
             "default": "calm"
           },
+          "emo_mode": {
+            "type": "string",
+            "enum": [
+              "style",
+              "vector",
+              "text"
+            ],
+            "title": "Emo Mode",
+            "default": "style"
+          },
+          "emo_weight": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Emo Weight"
+          },
+          "emo_vector": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number",
+                  "maximum": 1.0,
+                  "minimum": 0.0
+                },
+                "type": "array",
+                "maxItems": 8,
+                "minItems": 8
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Emo Vector"
+          },
+          "emo_text": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Emo Text",
+            "default": ""
+          },
           "speed": {
             "type": "number",
             "maximum": 2.0,
@@ -4412,6 +4473,46 @@
           "emotion": {
             "type": "string",
             "title": "Emotion"
+          },
+          "emo_mode": {
+            "type": "string",
+            "enum": [
+              "style",
+              "vector",
+              "text"
+            ],
+            "title": "Emo Mode",
+            "default": "style"
+          },
+          "emo_weight": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Emo Weight"
+          },
+          "emo_vector": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Emo Vector"
+          },
+          "emo_text": {
+            "type": "string",
+            "title": "Emo Text",
+            "default": ""
           },
           "speed": {
             "type": "number",
@@ -4556,6 +4657,65 @@
               }
             ],
             "title": "Emotion"
+          },
+          "emo_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "style",
+                  "vector",
+                  "text"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Emo Mode"
+          },
+          "emo_weight": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Emo Weight"
+          },
+          "emo_vector": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number",
+                  "maximum": 1.0,
+                  "minimum": 0.0
+                },
+                "type": "array",
+                "maxItems": 8,
+                "minItems": 8
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Emo Vector"
+          },
+          "emo_text": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Emo Text"
           },
           "speed": {
             "anyOf": [

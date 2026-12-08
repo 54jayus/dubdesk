@@ -37,6 +37,7 @@ from app.schemas import (
     SegmentsReplace,
     SnapshotInfo,
     SourceCheck,
+    emotion_error,
 )
 from app.services import export as export_service
 from app.services.audio import ffmpeg, processing
@@ -156,6 +157,7 @@ def _make_segments(drafts: list[SegmentDraft]) -> list[Segment]:
     return [
         Segment(
             idx=i, text=d.text, source_text=d.source_text or d.text, style=d.style, emotion=d.emotion,
+            emo_mode=d.emo_mode, emo_weight=d.emo_weight, emo_vector=d.emo_vector, emo_text=d.emo_text.strip(),
             speed=d.speed, pause_after_ms=d.pause_after_ms,
             pronunciations=[p.model_dump() for p in d.pronunciations], warnings=d.warnings,
         )
@@ -211,7 +213,8 @@ def delete_project(project_id: int, session: Session = Depends(get_session)) -> 
 
 
 MAX_SNAPSHOTS = 5
-_SNAPSHOT_FIELDS = ("text", "source_text", "style", "emotion", "speed", "pause_after_ms", "pronunciations", "warnings")
+_SNAPSHOT_FIELDS = ("text", "source_text", "style", "emotion", "emo_mode", "emo_weight", "emo_vector", "emo_text",
+                    "speed", "pause_after_ms", "pronunciations", "warnings")
 
 
 def _snapshot(p: Project, source: str) -> dict:
@@ -273,6 +276,14 @@ def update_segment(segment_id: int, body: SegmentPatch, session: Session = Depen
     data = body.model_dump(exclude_unset=True, exclude={"renormalize"})
     if "pronunciations" in data:
         data["pronunciations"] = [dict(p) for p in data["pronunciations"]]
+    for k in ("emo_mode", "emo_text"):
+        if k in data and data[k] is None:
+            del data[k]  # 这两项不能为空，null 视为不改
+    if "emo_text" in data:
+        data["emo_text"] = data["emo_text"].strip()
+    mode = data.get("emo_mode", seg.emo_mode)
+    if err := emotion_error(mode, data.get("emo_vector", seg.emo_vector)):
+        raise HTTPException(400, err)
     for k, v in data.items():
         setattr(seg, k, v)
     if "pronunciations" in data and not body.renormalize:

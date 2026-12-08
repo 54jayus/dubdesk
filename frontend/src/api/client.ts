@@ -44,6 +44,35 @@ export const STYLE_LABELS: Record<string, string> = {
   summary: '总结',
 }
 
+export type EmoMode = NonNullable<S['SegmentDraft']['emo_mode']>
+
+/** 情绪向量各维，顺序与后端 EMOTION_KEYS、IndexTTS2 一致 */
+export const EMOTIONS: { key: string; label: string }[] = [
+  { key: 'happy', label: '高兴' },
+  { key: 'angry', label: '生气' },
+  { key: 'sad', label: '悲伤' },
+  { key: 'afraid', label: '害怕' },
+  { key: 'disgusted', label: '厌恶' },
+  { key: 'melancholic', label: '低落' },
+  { key: 'surprised', label: '惊讶' },
+  { key: 'calm', label: '平静' },
+]
+
+export const EMO_MODE_LABELS: Record<EmoMode, string> = { style: '按风格', vector: '情绪向量', text: '文字描述' }
+/** 片段没设强度时的默认值，与后端 DEFAULT_EMO_WEIGHT 一致 */
+export const DEFAULT_EMO_WEIGHT: Record<EmoMode, number> = { style: 0.8, vector: 0.65, text: 0.65 }
+
+/** 情绪向量的简短说明：「生气 0.7 · 惊讶 0.2」，只列大于 0 的几项，从大到小 */
+export function emotionSummary(vector: number[] | null | undefined, limit = 3): string {
+  return (vector ?? [])
+    .map((v, i) => ({ v, label: EMOTIONS[i]?.label ?? '' }))
+    .filter((x) => x.v > 0.005)
+    .sort((a, b) => b.v - a.v)
+    .slice(0, limit)
+    .map((x) => `${x.label} ${x.v.toFixed(2).replace(/0$/, '')}`)
+    .join(' · ')
+}
+
 export type RiskHint = S['RiskHint']
 export type QCState = NonNullable<S['SegmentOut']['qc_state']>
 

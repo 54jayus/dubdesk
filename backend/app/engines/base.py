@@ -14,6 +14,12 @@ from typing import Literal
 import numpy as np
 
 EmotionControl = Literal["none", "text", "vector", "reference"]
+# 片段的情绪控制方式：style 按风格挑参考录音 / vector 8 维情绪向量 / text 文字描述
+EmoMode = Literal["style", "vector", "text"]
+# 情绪向量各维的顺序（与 IndexTTS2 一致）
+EMOTION_KEYS = ("happy", "angry", "sad", "afraid", "disgusted", "melancholic", "surprised", "calm")
+# 片段没设强度时按方式取默认值：参考录音沿用原来的 0.8；向量、文字与 IndexTTS 官方界面一致取 0.65
+DEFAULT_EMO_WEIGHT: dict[str, float] = {"style": 0.8, "vector": 0.65, "text": 0.65}
 
 
 @dataclass
@@ -36,6 +42,8 @@ class EngineCapabilities:
     reference_seconds: tuple[float, float] = (5.0, 15.0)
     max_chars: int = 200
     emotions: list[str] = field(default_factory=list)
+    # 片段可选的情绪控制方式（style 始终可用：没有匹配的参考录音时就只用音色参考）
+    emo_modes: tuple[str, ...] = ("style",)
 
 
 @dataclass
@@ -56,6 +64,14 @@ class SynthesisRequest:
     emotion: str | None = None
     pronunciations: list[Pronunciation] = field(default_factory=list)
     seed: int = 0
+    emo_mode: str = "style"
+    emo_weight: float | None = None  # 空 = DEFAULT_EMO_WEIGHT[emo_mode]
+    emo_vector: list[float] | None = None
+    emo_text: str = ""  # 文字描述；空则让模型从朗读文本推断
+
+
+def emo_weight(req: SynthesisRequest) -> float:
+    return req.emo_weight if req.emo_weight is not None else DEFAULT_EMO_WEIGHT.get(req.emo_mode, 0.8)
 
 
 @dataclass
@@ -65,6 +81,8 @@ class SynthesisResult:
     # 实际在引擎内生效的控制项，例如 {"speed": True, "pinyin": False}
     applied: dict[str, bool] = field(default_factory=dict)
     synth_text: str = ""
+    # 实际用的情绪向量（向量 / 文字描述方式），记在音频版本上给人看
+    emo_vector: list[float] | None = None
 
 
 class TTSEngine(ABC):

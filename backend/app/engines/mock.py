@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from app.engines.base import EngineCapabilities, SynthesisRequest, SynthesisResult, TTSEngine
+from app.engines.base import EngineCapabilities, SynthesisRequest, SynthesisResult, TTSEngine, emo_weight
 
 _PUNCT_PAUSE = {
     "，": 0.18, ",": 0.18, "、": 0.12, "：": 0.18, ":": 0.18, "；": 0.25, ";": 0.25,
@@ -26,6 +26,7 @@ class MockEngine(TTSEngine):
     def capabilities(self) -> EngineCapabilities:
         return EngineCapabilities(
             emotion_control="reference",
+            emo_modes=("style", "vector", "text"),
             speed_control=True,
             pinyin_input=False,
             requires_reference=False,
@@ -54,4 +55,7 @@ class MockEngine(TTSEngine):
             sample_rate=self.SR,
             applied={"speed": True, "pinyin": False, "emotion": False},
             synth_text=req.text,
+            # 文字描述方式：模拟「模型理解出的向量」，固定为平静
+            emo_vector=(req.emo_vector if req.emo_mode == "vector"
+                        else [0.0] * 7 + [emo_weight(req)] if req.emo_mode == "text" else None),
         )

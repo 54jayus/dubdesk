@@ -56,6 +56,17 @@ def pick_references(
     return default, None
 
 
+EMO_MODE_LABELS = {"style": "按风格参考录音", "vector": "情绪向量", "text": "文字描述"}
+
+
+def _references(
+    voice: Voice | None, segment: Segment, caps: EngineCapabilities
+) -> tuple[VoiceReference | None, VoiceReference | None]:
+    """按片段的情绪方式选参考录音：只有 style 方式才用风格匹配的情绪参考，其余方式情绪由向量或文字决定。"""
+    ref, emo_ref = pick_references(voice, segment.style, caps)
+    return ref, emo_ref if segment.emo_mode == "style" else None
+
+
 def compute_cache_key(
     engine_id: str, engine_version: str, ref: VoiceReference | None, seg: Segment, apply_speed: bool,
     emo_ref: VoiceReference | None = None,
@@ -72,6 +83,15 @@ def compute_cache_key(
         "post_speed": apply_speed,
         "pron": seg.pronunciations,
     }
+    # 只在偏离默认时加入，旧数据的缓存键保持不变（否则升级后所有已生成的音频都会显示「待重新生成」）
+    mode = seg.emo_mode or "style"
+    if mode != "style" or seg.emo_weight is not None:
+        payload["emo"] = {
+            "mode": mode,
+            "weight": None if seg.emo_weight is None else round(seg.emo_weight, 3),
+            "vector": [round(v, 3) for v in seg.emo_vector or []] if mode == "vector" else None,
+            "text": (seg.emo_text or "") if mode == "text" else None,
+        }
     return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
@@ -87,7 +107,7 @@ def expected_cache_key(session: Session, settings: Settings, segment: Segment) -
         return None
     caps = engine.capabilities()
     voice = session.get(Voice, project.voice_id) if project.voice_id else None
-    ref, emo_ref = pick_references(voice, segment.style, caps)
+    ref, emo_ref = _references(voice, segment, caps)
     apply_speed = (not caps.speed_control) and abs(segment.speed - 1.0) >= 0.01
     return compute_cache_key(engine.id, engine.version, ref, segment, apply_speed, emo_ref)
 
@@ -116,7 +136,11 @@ def synthesize_segment(session: Session, settings: Settings, segment: Segment, f
     caps = engine.capabilities()
 
     voice = session.get(Voice, project.voice_id) if project.voice_id else None
-    ref, emo_ref = pick_references(voice, segment.style, caps)
+    ref, emo_ref = _references(voice, segment, caps)
+    if segment.emo_mode not in caps.emo_modes:
+        raise GenerationError(
+            f"当前引擎 {engine.name} 不支持「{EMO_MODE_LABELS.get(segment.emo_mode, segment.emo_mode)}」情绪方式，"
+            "请把这一段的情绪改回「按风格参考录音」")
     if caps.requires_reference and ref is None:
         raise GenerationError("该引擎需要参考音频，请先为文稿选择音色并上传参考片段")
     if caps.requires_reference_text and ref is not None and not ref.transcript.strip():
@@ -160,6 +184,10 @@ def synthesize_segment(session: Session, settings: Settings, segment: Segment, f
         emotion=segment.emotion,
         pronunciations=[Pronunciation(p["word"], p["pinyin"]) for p in segment.pronunciations or []],
         seed=seed,
+        emo_mode=segment.emo_mode,
+        emo_weight=segment.emo_weight,
+        emo_vector=list(segment.emo_vector) if segment.emo_vector else None,
+        emo_text=segment.emo_text or "",
     )
     audio = _synthesize_once(session, settings, segment, engine, req, key, apply_speed, ref)
     retries = settings.qc_max_retries if settings.qc_auto_retry else 0
@@ -214,6 +242,7 @@ def _synthesize_once(
         reference_id=ref.id if ref else None, seed=req.seed, synth_text=result.synth_text or segment.text,
         raw_path=raw_rel, processed_path=proc_rel, duration=len(processed) / result.sample_rate,
         applied=applied, warnings=warnings, qc=qc, synth_seconds=synth_seconds,
+        emo_vector=[round(v, 4) for v in result.emo_vector] if result.emo_vector else None,
     )
     session.add(audio)
     session.flush()

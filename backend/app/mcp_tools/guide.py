@@ -27,6 +27,11 @@ GUIDE: dict[str, str] = {
 分段：每段 8–80 字，按语义完整切分，优先在句号、问号、分号处切；一段只表达一个意思。
 style：explanation（讲解）/ question（提问）/ emphasis（强调）/ example（举例）/ reasoning（推导）/ summary（总结）。
 speed：0.85–1.15，默认 1.0；强调、总结可略慢。
+情绪（可选，不填就按 style 挑音色里风格对应的参考录音，讲课一般不用填）：
+- emotion：情绪向量，只写用到的几项，如 {"angry": 0.7, "surprised": 0.2}；适合情景剧台词。一段以一两种情绪为主，别把八项都填上。
+- emotion_text：一句话描述情绪（「压着火气、咬牙说」），由模型理解；和 emotion 二选一。
+- emotion_weight：强度 0–1，不填用默认（向量、文字 0.65）。强度太大容易失真、音色变样，激烈的台词也不建议超过 0.85。
+- 拿不准的情绪写进 notes，让用户试听后再调；改单段用 update_segment，reset_emotion=true 恢复默认。
 pause_after_ms：逗号级 250–350，句号级 500–700，问句 700，段落结束 900，重点之前 800。
 notes：提醒人工校对的事项（读音拿不准、公式有歧义），没有就留空。
 

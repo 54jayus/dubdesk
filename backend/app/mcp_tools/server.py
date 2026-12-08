@@ -44,6 +44,7 @@ from app.api import projects as projects_api
 from app.api import voices as voices_api
 from app.core.config import APP_VERSION, get_settings
 from app.core.db import session_scope
+from app.engines.base import DEFAULT_EMO_WEIGHT, EMOTION_KEYS
 from app.mcp_tools.guide import GUIDE, INSTRUCTIONS
 from app.models import Job, Project, PronunciationEntry, Segment, Voice
 from app.schemas import ProjectIn, ProjectPatch, Pronunciation, SegmentDraft, SegmentPatch, VoiceIn
@@ -61,6 +62,12 @@ log = logging.getLogger(__name__)
 MCP_PATH = "/mcp"
 Style = Literal["explanation", "question", "emphasis", "example", "reasoning", "summary"]
 Mode = Literal["conservative", "natural"]
+EmotionKey = Literal["happy", "angry", "sad", "afraid", "disgusted", "melancholic", "surprised", "calm"]
+EMOTION_DESC = ("情绪向量，只写用到的几项，0–1，如 {\"angry\": 0.7, \"surprised\": 0.2}。"
+                "happy 高兴 / angry 生气 / sad 悲伤 / afraid 害怕 / disgusted 厌恶 / melancholic 低落 / surprised 惊讶 / calm 平静")
+EMOTION_TEXT_DESC = "用一句话描述情绪（如「压着火气、咬牙说」），由模型理解成情绪；与 emotion 二选一"
+EMOTION_WEIGHT_DESC = (f"情绪强度 0–1。不填用默认：按风格参考录音 {DEFAULT_EMO_WEIGHT['style']}，"
+                       f"向量和文字描述 {DEFAULT_EMO_WEIGHT['vector']}；太大容易失真、音色变样")
 Subject = Literal["general", "math", "electrical"]
 
 
@@ -107,6 +114,43 @@ def _logged(fn: Callable[..., Any]) -> Callable[..., Any]:
 
 
 # ---- 数据整理：只给 AI 需要的字段，减少上下文占用 ------------------------------
+def _emotion_dict(vector: list[float] | None) -> dict[str, float]:
+    return {k: round(v, 3) for k, v in zip(EMOTION_KEYS, vector or [], strict=False) if v > 0}
+
+
+def _emotion_brief(seg: Segment) -> dict[str, Any] | None:
+    """情绪设置偏离默认（按风格参考录音、默认强度）时才返回，减少上下文。"""
+    if seg.emo_mode == "style" and seg.emo_weight is None:
+        return None
+    out: dict[str, Any] = {"mode": seg.emo_mode}
+    if seg.emo_weight is not None:
+        out["weight"] = seg.emo_weight
+    if seg.emo_mode == "vector":
+        out["vector"] = _emotion_dict(seg.emo_vector)
+    if seg.emo_mode == "text":
+        out["text"] = seg.emo_text or "（空：按朗读文本推断）"
+    return out
+
+
+def _emotion_fields(
+    emotion: dict[str, float] | None, emotion_text: str | None, emotion_weight: float | None,
+) -> dict[str, Any]:
+    """工具参数 → 片段字段。给了 emotion 用向量方式，给了 emotion_text 用文字描述方式，都没给保持按风格。"""
+    if emotion is not None and emotion_text is not None:
+        raise ToolError("emotion（情绪向量）和 emotion_text（文字描述）只能给一个")
+    out: dict[str, Any] = {}
+    if emotion is not None:
+        vec = [float(emotion.get(k, 0.0)) for k in EMOTION_KEYS]
+        if not any(v > 0 for v in vec):
+            raise ToolError("emotion 至少要有一项大于 0；不想控制情绪就不要传")
+        out.update(emo_mode="vector", emo_vector=vec)
+    elif emotion_text is not None:
+        out.update(emo_mode="text", emo_text=emotion_text.strip())
+    if emotion_weight is not None:
+        out["emo_weight"] = emotion_weight
+    return out
+
+
 def _segment_brief(session: Any, seg: Segment) -> dict[str, Any]:
     out = projects_api._segment_out(session, seg)
     item: dict[str, Any] = {
@@ -114,6 +158,8 @@ def _segment_brief(session: Any, seg: Segment) -> dict[str, Any]:
         "style": seg.style, "speed": seg.speed, "pause_after_ms": seg.pause_after_ms,
         "status": seg.status,
     }
+    if emo := _emotion_brief(seg):
+        item["emotion"] = emo
     if seg.pronunciations:
         item["pronunciations"] = seg.pronunciations
     if seg.warnings:
@@ -150,6 +196,9 @@ class SegmentInput(BaseModel):
     style: Style = Field("explanation", description="语气风格")
     speed: float = Field(1.0, ge=0.8, le=1.2, description="语速，默认 1.0")
     pause_after_ms: int = Field(500, ge=0, le=3000, description="这一段之后的停顿（毫秒）")
+    emotion: dict[EmotionKey, Annotated[float, Field(ge=0, le=1)]] | None = Field(None, description=EMOTION_DESC)
+    emotion_text: str | None = Field(None, max_length=200, description=EMOTION_TEXT_DESC)
+    emotion_weight: float | None = Field(None, ge=0, le=1, description=EMOTION_WEIGHT_DESC)
     notes: list[str] = Field(default_factory=list, max_length=5, description="提醒人工校对的事项")
     pronunciations: list[Pronunciation] = Field(
         default_factory=list, max_length=10,
@@ -214,6 +263,7 @@ def _drafts(
                            "锁定可能让声调变怪，请重点听；不需要就清除锁定" for lk in loose]]
         drafts.append(SegmentDraft(
             text=synth, source_text=source, style=seg.style, emotion=STYLE_EMOTION[seg.style],
+            **_emotion_fields(seg.emotion, seg.emotion_text, seg.emotion_weight),
             speed=seg.speed, pause_after_ms=seg.pause_after_ms,
             pronunciations=[Pronunciation(**p) for p in merged],
             warnings=[f"AI 提示：{n}" for n in seg.notes] + warns,
@@ -364,6 +414,11 @@ def _register_tools(srv: MCPServer) -> None:
         pause_after_ms: Annotated[int | None, Field(ge=0, le=3000)] = None,
         pronunciations: Annotated[list[Pronunciation] | None, Field(
             max_length=10, description="替换这一段的读音标注；[] 清空")] = None,
+        emotion: Annotated[dict[EmotionKey, Annotated[float, Field(ge=0, le=1)]] | None, Field(
+            description=EMOTION_DESC + "；传了就改用向量方式")] = None,
+        emotion_text: Annotated[str | None, Field(max_length=200, description=EMOTION_TEXT_DESC + "；传了就改用文字描述方式")] = None,
+        emotion_weight: Annotated[float | None, Field(ge=0, le=1, description=EMOTION_WEIGHT_DESC)] = None,
+        reset_emotion: Annotated[bool, Field(description="恢复默认：按风格参考录音、默认强度")] = False,
     ) -> dict[str, Any]:
         """修改单个片段。改原文后自动重新规范化；已生成的音频保留为历史版本，需要重新 generate。"""
         with session_scope() as s:
@@ -379,6 +434,11 @@ def _register_tools(srv: MCPServer) -> None:
                 data["pause_after_ms"] = pause_after_ms
             if pronunciations is not None:
                 data["pronunciations"] = _check_pronunciations(pronunciations, text or seg.source_text)
+            if reset_emotion:
+                if emotion is not None or emotion_text is not None or emotion_weight is not None:
+                    raise ToolError("reset_emotion 不能和 emotion / emotion_text / emotion_weight 一起用")
+                data.update(emo_mode="style", emo_weight=None)
+            data.update(_emotion_fields(emotion, emotion_text, emotion_weight))
             if not data:
                 raise ToolError("没有要修改的内容")
             projects_api.update_segment(segment_id, SegmentPatch(**data), s)

@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 
 from app.core.config import get_settings
-from app.engines.base import EngineCapabilities, Pronunciation, SynthesisRequest, SynthesisResult
+from app.engines.base import EngineCapabilities, Pronunciation, SynthesisRequest, SynthesisResult, emo_weight
 from app.engines.subprocess_engine import HOSTS_DIR, SubprocessEngine
 
 # 变调字：标注会锁死声调、破坏连读变调，始终交给模型自己读
@@ -60,6 +60,23 @@ def apply_pinyin(
     return out, bool(marks)
 
 
+def emotion_params(req: SynthesisRequest) -> dict:
+    """片段的情绪设置 → 宿主进程参数。
+
+    - style：有风格匹配的情绪参考录音时传 emo_audio，强度即 emo_alpha；没有就只用音色参考（模型固定 1.0）；
+    - vector：8 维向量，宿主按官方界面的做法归一化（压低容易失真的维度、总和不超过 0.8）再乘强度；
+    - text：文字描述交给模型自带的 Qwen 情绪模型转成向量；描述为空时用朗读文本本身。
+    """
+    weight = round(emo_weight(req), 3)
+    if req.emo_mode == "vector" and req.emo_vector:
+        return {"emo_vector": [float(v) for v in req.emo_vector], "emo_alpha": weight}
+    if req.emo_mode == "text":
+        return {"emo_text": req.emo_text.strip() or req.text, "emo_alpha": weight}
+    if req.emotion_reference_audio and req.emotion_reference_audio != req.reference_audio:
+        return {"emo_audio": str(Path(req.emotion_reference_audio).resolve()), "emo_alpha": weight}
+    return {}
+
+
 class IndexTTSEngine(SubprocessEngine):
     id = "indextts"
     name = "IndexTTS-2.5"
@@ -88,6 +105,7 @@ class IndexTTSEngine(SubprocessEngine):
         return EngineCapabilities(
             emotion_control="reference",
             separate_emotion_reference=True,
+            emo_modes=("style", "vector", "text"),
             speed_control=True,
             pinyin_input=True,
             requires_reference=True,
@@ -135,10 +153,8 @@ class IndexTTSEngine(SubprocessEngine):
                 "duration_factor": round(1.0 / speed, 4),
                 "seed": req.seed,
             }
-            if req.emotion_reference_audio and req.emotion_reference_audio != req.reference_audio:
-                params["emo_audio"] = str(Path(req.emotion_reference_audio).resolve())
-                params["emo_alpha"] = 0.8
-            self.call("synthesize", **params)
+            params.update(emotion_params(req))
+            reply = self.call("synthesize", **params)
             audio, sr = sf.read(str(out), dtype="float32", always_2d=True)
         return SynthesisResult(
             audio=audio.mean(axis=1).astype(np.float32),
@@ -146,7 +162,8 @@ class IndexTTSEngine(SubprocessEngine):
             applied={
                 "speed": True,
                 "pinyin": pinyin_applied or not req.pronunciations,
-                "emotion": "emo_audio" in params,
+                "emotion": any(k in params for k in ("emo_audio", "emo_vector", "emo_text")),
             },
             synth_text=text,
+            emo_vector=reply.get("emo_vector"),
         )

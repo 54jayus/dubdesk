@@ -40,18 +40,40 @@ def load() -> dict:
     }
 
 
+def _qwen_emotion():
+    """文字描述情绪用的 Qwen 小模型：第一次用到时才加载，只做讲课的人不必多占显存。"""
+    if getattr(_tts, "qwen_emo", None) is None:
+        from indextts.infer_v2_5 import QwenEmotion
+
+        _tts.qwen_emo = QwenEmotion(os.path.join(_tts.model_dir, _tts.cfg.qwen_emo_path))
+    return _tts.qwen_emo
+
+
+def emotion_kwargs(req: dict) -> tuple[dict, list[float] | None]:
+    """返回 (传给 infer 的情绪参数, 实际生效的情绪向量)。
+
+    向量和文字描述都先算成向量再交给 infer：与官方界面一致（向量先 normalize_emo_vec），
+    文字描述由 Qwen 情绪模型给出向量；infer 会按 emo_alpha 缩放向量，这里返回缩放后的结果给人看。
+    """
+    alpha = max(0.0, min(1.0, float(req.get("emo_alpha", 0.8))))
+    if req.get("emo_audio"):
+        return {"emo_audio_prompt": req["emo_audio"], "emo_alpha": alpha}, None
+    vec = None
+    if req.get("emo_vector"):
+        vec = _tts.normalize_emo_vec([float(x) for x in req["emo_vector"]], apply_bias=True)
+    elif req.get("emo_text"):
+        vec = [float(x) for x in _qwen_emotion().inference(req["emo_text"]).values()]
+    if vec is None:
+        return {}, None
+    return {"emo_vector": vec, "emo_alpha": alpha}, [round(v * alpha, 4) for v in vec]
+
+
 def synthesize(req: dict) -> dict:
     import torch
 
     seed = int(req.get("seed", 0))
     torch.manual_seed(seed)
-    emo_vector = req.get("emo_vector")
-    kwargs = {}
-    if req.get("emo_audio"):
-        kwargs["emo_audio_prompt"] = req["emo_audio"]
-        kwargs["emo_alpha"] = float(req.get("emo_alpha", 0.8))
-    elif emo_vector:
-        kwargs["emo_vector"] = [float(x) for x in emo_vector]
+    kwargs, used = emotion_kwargs(req)
     t0 = time.perf_counter()
     _tts.infer(
         spk_audio_prompt=req["spk_audio"],
@@ -62,7 +84,7 @@ def synthesize(req: dict) -> dict:
         verbose=False,
         **kwargs,
     )
-    return {"elapsed": round(time.perf_counter() - t0, 3)}
+    return {"elapsed": round(time.perf_counter() - t0, 3), "emo_vector": used}
 
 
 def main() -> None:

@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 Style = Literal["explanation", "question", "emphasis", "example", "reasoning", "summary"]
 Mode = Literal["conservative", "natural"]
 Subject = Literal["general", "math", "electrical"]
+EmoMode = Literal["style", "vector", "text"]
+# 情绪向量：8 个 0–1 的权重，顺序 [高兴, 生气, 悲伤, 害怕, 厌恶, 低落, 惊讶, 平静]（engines.base.EMOTION_KEYS）
+EmoVector = Annotated[list[Annotated[float, Field(ge=0, le=1)]], Field(min_length=8, max_length=8)]
 EntryKind = Literal["pinyin", "reading"]
 
 
@@ -198,10 +201,27 @@ class SegmentDraft(BaseModel):
     source_text: str = ""
     style: Style = "explanation"
     emotion: str = "calm"
+    emo_mode: EmoMode = "style"
+    emo_weight: float | None = Field(None, ge=0, le=1)
+    emo_vector: EmoVector | None = None
+    emo_text: str = Field("", max_length=200)
     speed: float = Field(1.0, ge=0.5, le=2.0)
     pause_after_ms: int = Field(500, ge=0, le=5000)
     pronunciations: list[Pronunciation] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _check_emotion(self) -> SegmentDraft:
+        if err := emotion_error(self.emo_mode, self.emo_vector):
+            raise ValueError(err)
+        return self
+
+
+def emotion_error(mode: str, vector: list[float] | None) -> str | None:
+    """情绪向量方式必须给出至少一项大于 0 的向量。"""
+    if mode == "vector" and not (vector and any(v > 0 for v in vector)):
+        return "情绪向量方式需要 8 维向量，且至少一项大于 0"
+    return None
 
 
 class PreprocessIn(BaseModel):
@@ -239,6 +259,7 @@ class SegmentAudioOut(ORM):
     duration: float
     applied: dict[str, bool]
     warnings: list[str]
+    emo_vector: list[float] | None = None
     qc: dict[str, Any] = Field(default_factory=dict)
     synth_seconds: float = 0.0
     created_at: datetime
@@ -282,6 +303,10 @@ class SegmentOut(ORM):
     source_text: str
     style: str
     emotion: str
+    emo_mode: EmoMode = "style"
+    emo_weight: float | None = None
+    emo_vector: list[float] | None = None
+    emo_text: str = ""
     speed: float
     pause_after_ms: int
     pronunciations: list[Pronunciation]
@@ -301,6 +326,10 @@ class SegmentPatch(BaseModel):
     text: str | None = Field(None, min_length=1)
     style: Style | None = None
     emotion: str | None = None
+    emo_mode: EmoMode | None = None
+    emo_weight: float | None = Field(None, ge=0, le=1)  # 显式传 null 恢复默认强度
+    emo_vector: EmoVector | None = None
+    emo_text: str | None = Field(None, max_length=200)
     speed: float | None = Field(None, ge=0.5, le=2.0)
     pause_after_ms: int | None = Field(None, ge=0, le=5000)
     pronunciations: list[Pronunciation] | None = None

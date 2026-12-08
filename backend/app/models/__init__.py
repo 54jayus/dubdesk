@@ -83,6 +83,11 @@ class Segment(Base):
     source_text: Mapped[str] = mapped_column(Text, default="")
     style: Mapped[str] = mapped_column(String(30), default="explanation")
     emotion: Mapped[str] = mapped_column(String(30), default="calm")
+    # 情绪控制：style 按风格挑参考录音（默认）/ vector 8 维情绪向量 / text 文字描述情绪
+    emo_mode: Mapped[str] = mapped_column(String(10), default="style")
+    emo_weight: Mapped[float | None] = mapped_column(Float, nullable=True)  # 情绪强度 0–1；空 = 按方式取默认值
+    emo_vector: Mapped[list[float] | None] = mapped_column(JSON, nullable=True)  # 顺序见 schemas.EMOTION_KEYS
+    emo_text: Mapped[str] = mapped_column(Text, default="")
     speed: Mapped[float] = mapped_column(Float, default=1.0)
     pause_after_ms: Mapped[int] = mapped_column(Integer, default=500)
     pronunciations: Mapped[list[Any]] = mapped_column(JSON, default=list)
@@ -114,6 +119,8 @@ class SegmentAudio(Base):
     duration: Mapped[float] = mapped_column(Float, default=0.0)
     applied: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     warnings: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    # 实际送给模型的情绪向量（向量或文字描述方式；文字描述时是模型理解出的向量，已乘强度）
+    emo_vector: Mapped[list[float] | None] = mapped_column(JSON, nullable=True)
     # 自动质检结果，见 services/qc/check.py
     qc: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     synth_seconds: Mapped[float] = mapped_column(Float, default=0.0)  # 引擎合成耗时（不含加载模型）

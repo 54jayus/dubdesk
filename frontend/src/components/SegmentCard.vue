@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { api, errorMessage, needsListening, QC_LABELS, STATUS_LABELS, STYLE_LABELS, type RiskHint, type Segment, type SegmentAudio, type SegmentPatch, type Style } from '../api/client'
+import { api, EMO_MODE_LABELS, emotionSummary, errorMessage, needsListening, QC_LABELS, STATUS_LABELS, STYLE_LABELS, type EmoMode, type RiskHint, type Segment, type SegmentAudio, type SegmentPatch, type Style } from '../api/client'
 import { buildSegmentPieces, type QCDiff } from '../segmentPieces'
 import { pinyinMarks, toast } from '../ui'
 import AudioPlayer from './AudioPlayer.vue'
+import EmotionEditor from './EmotionEditor.vue'
 
 const props = defineProps<{ segment: Segment; locked: boolean; pinyinSupported: boolean; current?: boolean }>()
 const emit = defineEmits<{ updated: [Segment]; regenerate: [Segment]; error: [string]; ended: [Segment]; played: [Segment] }>()
@@ -93,6 +94,16 @@ const stateClass = computed(() => {
   if (s.audio_stale) return 'st-stale'
   if (needsListening(s)) return 'st-listen'
   return ''
+})
+/** 折叠按钮上的情绪说明：默认（按风格、默认强度）时不显示 */
+const emotionLabel = computed(() => {
+  const s = props.segment
+  const mode = (s.emo_mode ?? 'style') as EmoMode
+  if (mode === 'style' && s.emo_weight == null) return ''
+  const what = mode === 'vector' ? emotionSummary(s.emo_vector, 1) || EMO_MODE_LABELS.vector
+    : mode === 'text' ? (s.emo_text ? `「${s.emo_text.length > 8 ? s.emo_text.slice(0, 8) + '…' : s.emo_text}」` : '按台词')
+      : '按风格'
+  return s.emo_weight != null ? `${what} ×${s.emo_weight}` : what
 })
 const SPEED_PRESETS = [0.9, 1, 1.1]
 const PAUSE_PRESETS = [300, 600, 1000]
@@ -261,11 +272,11 @@ const fmtTime = (s: string) => new Date(s).toLocaleTimeString('zh-CN', { hour12:
       <button
         type="button"
         class="btn small ghost settings-toggle"
-        :class="{ custom: segment.speed !== 1 }"
+        :class="{ custom: segment.speed !== 1 || !!emotionLabel }"
         :aria-expanded="showSettings"
-        title="语速、段后停顿、读音标注"
+        title="语速、段后停顿、情绪、读音标注"
         @click="showSettings = !showSettings"
-      >语速 {{ segment.speed }} · 停顿 {{ segment.pause_after_ms }}ms <span aria-hidden="true">{{ showSettings ? '▴' : '▾' }}</span></button>
+      >语速 {{ segment.speed }} · 停顿 {{ segment.pause_after_ms }}ms<template v-if="emotionLabel"> · 情绪 {{ emotionLabel }}</template> <span aria-hidden="true">{{ showSettings ? '▴' : '▾' }}</span></button>
       <div class="spacer" />
       <span v-if="segment.current_audio" class="muted small">{{ segment.current_audio.duration.toFixed(1) }} 秒</span>
     </div>
@@ -283,6 +294,7 @@ const fmtTime = (s: string) => new Date(s).toLocaleTimeString('zh-CN', { hour12:
       <span class="sep" aria-hidden="true" />
       <button v-if="!locked && !addingPron" type="button" class="btn small link" @click="addingPron = true">+ 标注读音</button>
     </div>
+    <EmotionEditor v-if="showSettings" :segment="segment" :locked="locked" @patch="patch" />
 
     <textarea v-model="draft" rows="2" :disabled="locked" aria-label="片段文本" @blur="saveText" />
     <div v-if="savedText" class="saved small" role="status">

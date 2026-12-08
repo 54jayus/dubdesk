@@ -1570,6 +1570,8 @@ export interface components {
             };
             /** Warnings */
             warnings: string[];
+            /** Emo Vector */
+            emo_vector?: number[] | null;
             /** Qc */
             qc?: {
                 [key: string]: unknown;
@@ -1606,6 +1608,21 @@ export interface components {
              */
             emotion?: string;
             /**
+             * Emo Mode
+             * @default style
+             * @enum {string}
+             */
+            emo_mode?: "style" | "vector" | "text";
+            /** Emo Weight */
+            emo_weight?: number | null;
+            /** Emo Vector */
+            emo_vector?: number[] | null;
+            /**
+             * Emo Text
+             * @default
+             */
+            emo_text?: string;
+            /**
              * Speed
              * @default 1
              */
@@ -1634,6 +1651,21 @@ export interface components {
             style: string;
             /** Emotion */
             emotion: string;
+            /**
+             * Emo Mode
+             * @default style
+             * @enum {string}
+             */
+            emo_mode?: "style" | "vector" | "text";
+            /** Emo Weight */
+            emo_weight?: number | null;
+            /** Emo Vector */
+            emo_vector?: number[] | null;
+            /**
+             * Emo Text
+             * @default
+             */
+            emo_text?: string;
             /** Speed */
             speed: number;
             /** Pause After Ms */
@@ -1670,6 +1702,14 @@ export interface components {
             style?: ("explanation" | "question" | "emphasis" | "example" | "reasoning" | "summary") | null;
             /** Emotion */
             emotion?: string | null;
+            /** Emo Mode */
+            emo_mode?: ("style" | "vector" | "text") | null;
+            /** Emo Weight */
+            emo_weight?: number | null;
+            /** Emo Vector */
+            emo_vector?: number[] | null;
+            /** Emo Text */
+            emo_text?: string | null;
             /** Speed */
             speed?: number | null;
             /** Pause After Ms */
