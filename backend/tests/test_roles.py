@@ -174,3 +174,40 @@ def test_mcp_drama(client):
     assert not err and "role" not in seg
     err, seg = _call(client, "update_segment", segment_id=proj["segments"][2]["id"], role="张三")
     assert not err and seg["role"] == "张三"
+
+
+def test_move_merges_same_name_roles(client):
+    """文稿移进已有同名角色的项目：合并成一个角色，不出现两个「张三」。"""
+    a, b = _voice(client, "男声"), _voice(client, "女声")
+    g = client.post("/api/v1/groups", json={"name": "乐乐剧场"}).json()
+    ep1 = _drama(client, group_id=g["id"])
+    zs = next(r for r in ep1["roles"] if r["name"] == "张三")
+    client.patch(f"/api/v1/projects/{ep1['id']}/roles/{zs['id']}", json={"voice_id": a["id"]})
+
+    # 没归项目的一集：自己的张三（另选了音色）、李四（有音色，项目里的李四没有）、王五（项目里没有）
+    solo = _drama(client)
+    roles = {r["name"]: r for r in solo["roles"]}
+    client.patch(f"/api/v1/projects/{solo['id']}/roles/{roles['张三']['id']}", json={"voice_id": b["id"]})
+    client.patch(f"/api/v1/projects/{solo['id']}/roles/{roles['李四']['id']}", json={"voice_id": b["id"]})
+    client.post(f"/api/v1/projects/{solo['id']}/roles", json={"name": "王五"})
+
+    assert client.post("/api/v1/projects/move", json={"project_ids": [solo["id"]], "group_id": g["id"]}).status_code == 200
+    p = client.get(f"/api/v1/projects/{solo['id']}").json()
+    merged = {r["name"]: r for r in p["roles"]}
+    assert sorted(r["name"] for r in p["roles"]) == ["张三", "李四", "王五"]
+    assert all(r["shared"] for r in p["roles"])
+    group_roles = {r["name"]: r for r in client.get(f"/api/v1/projects/{ep1['id']}/roles").json()}
+    assert merged["张三"]["id"] == group_roles["张三"]["id"]
+    assert merged["张三"]["voice_id"] == a["id"]  # 项目里已选的音色为准
+    assert merged["李四"]["voice_id"] == b["id"]  # 项目里还没选，沿用这一集的
+    assert "王五" in group_roles  # 新角色挪进项目，其他各集也能用
+    assert p["segments"][0]["role_id"] == merged["张三"]["id"]
+
+    # 再移出项目：项目共用的角色复制到这一集上，原项目照常
+    client.patch(f"/api/v1/projects/{solo['id']}", json={"group_id": None})
+    p = client.get(f"/api/v1/projects/{solo['id']}").json()
+    assert sorted(r["name"] for r in p["roles"]) == ["张三", "李四"] and not any(r["shared"] for r in p["roles"])
+    assert {r["name"]: r["voice_id"] for r in p["roles"]} == {"张三": a["id"], "李四": b["id"]}
+    assert {r["id"] for r in p["roles"]}.isdisjoint(r["id"] for r in group_roles.values())
+    assert p["segments"][1]["role_id"] == next(r["id"] for r in p["roles"] if r["name"] == "李四")
+    assert len(client.get(f"/api/v1/projects/{ep1['id']}/roles").json()) == 3

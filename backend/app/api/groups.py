@@ -16,7 +16,7 @@ from app.core.auth import require_auth
 from app.core.db import get_session
 from app.models import Project, ProjectGroup
 from app.schemas import GroupIn, GroupOut, GroupSuggestion, ProjectsMove
-from app.services.roles import unshare_group_roles
+from app.services.roles import rehome_roles, unshare_group_roles
 
 router = APIRouter(tags=["groups"], dependencies=[Depends(require_auth)])
 
@@ -100,6 +100,8 @@ def move_projects(session: Session, project_ids: list[int], group_id: int | None
     found = set(session.scalars(select(Project.id).where(Project.id.in_(ids))).all())
     if missing := sorted(ids - found):
         raise HTTPException(404, f"文稿不存在：{', '.join(map(str, missing[:20]))}")
+    for p in session.scalars(select(Project).where(Project.id.in_(ids))).all():
+        rehome_roles(session, p, group_id)  # 角色跟着挪，和新项目里的同名角色合并
     session.execute(
         update(Project).where(Project.id.in_(ids)).values(group_id=group_id, updated_at=Project.updated_at)
     )

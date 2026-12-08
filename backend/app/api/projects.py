@@ -235,6 +235,8 @@ def update_project(project_id: int, body: ProjectPatch, session: Session = Depen
     p = _get_project(session, project_id)
     data = body.model_dump(exclude_unset=True)
     _validate_refs(session, data.get("voice_id"), data.get("engine_id"), data.get("group_id"))
+    if "group_id" in data:
+        roles_service.rehome_roles(session, p, data["group_id"])
     for k, v in data.items():
         setattr(p, k, v)
     session.commit()
