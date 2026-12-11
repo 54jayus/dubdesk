@@ -241,6 +241,7 @@ class PreprocessIn(BaseModel):
     use_llm: bool = True
     subject: Subject = "general"
     kind: Kind = "lecture"  # drama：按「角色：台词」识别说话人
+    group_id: int | None = None  # 文稿所在项目：叠加项目专用读音
 
 
 class PreprocessOut(BaseModel):
@@ -252,6 +253,7 @@ class PreprocessOut(BaseModel):
 class NormalizeIn(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
     subject: Subject = "general"
+    group_id: int | None = None  # 文稿所在项目：叠加项目专用读音
 
 
 class NormalizeOut(BaseModel):
@@ -631,3 +633,42 @@ class GroupGenerateOut(BaseModel):
     jobs: list[JobOut] = Field(default_factory=list)
     skipped: list[GroupSkip] = Field(default_factory=list)  # 没法生成的文稿和原因（没分段、没选音色、正在生成）
     up_to_date: int = 0  # 已经都生成好、不用再生成的篇数
+
+
+# ---- 项目专用读音 ---------------------------------------------------------------
+class GroupDictEntryIn(BaseModel):
+    word: str = Field(min_length=1, max_length=50)
+    kind: EntryKind = "pinyin"
+    pinyin: str = Field("", max_length=200)
+    reading: str = Field("", max_length=200)
+    note: str = Field("", max_length=500)
+    enabled: bool = True
+
+
+class GroupDictEntryPatch(BaseModel):
+    word: str | None = Field(None, min_length=1, max_length=50)
+    kind: EntryKind | None = None
+    pinyin: str | None = Field(None, max_length=200)
+    reading: str | None = Field(None, max_length=200)
+    note: str | None = Field(None, max_length=500)
+    enabled: bool | None = None
+
+
+class GroupDictEntryOut(ORM):
+    id: int
+    word: str
+    kind: str
+    pinyin: str
+    reading: str
+    note: str
+    enabled: bool
+    global_entry: str | None = None  # 全局词典里同一个词的写法（被本条替换），没有为空
+    segment_count: int = 0  # 本项目里原文含这个词的片段数
+
+
+class GroupDictApplyOut(BaseModel):
+    """把项目专用读音用到已有片段：按原文重新规范化含这些词的片段（保留读法替换、AI 和人工的提醒）。"""
+
+    checked: int = 0  # 含项目词条的片段数
+    updated: int = 0  # 朗读文本或读音标注因此变了的片段数（变了的会显示待重新生成）
+    project_ids: list[int] = Field(default_factory=list)  # 有片段变了的文稿

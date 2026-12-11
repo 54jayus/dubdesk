@@ -429,3 +429,31 @@ def test_group_generate_and_export_tools(client):
     assert idx["format"] == "dubdesk.project-export" and idx["full"]["gap"] == 0
     err, out = _call(client, "generate_group", group_id=999)
     assert err
+
+
+def test_group_overview_and_pronunciation_tools(client):
+    """AI 查看项目概览、改默认设置、加项目读音并用到已有片段。"""
+    gid = client.post("/api/v1/groups", json={"name": "ICU科普"}).json()["id"]
+    voice = client.post("/api/v1/voices", json={"name": "解说", "consent_note": "授权"}).json()
+    err, out = _call(client, "update_group", group_id=gid, description="给家属看的", default_voice_id=voice["id"])
+    assert not err and out["default_voice_id"] == voice["id"]
+    err, out = _call(client, "create_project", title="第1集", text="ECMO是体外膜肺。", group_id=gid)
+    assert not err, out
+    pid = out["id"]
+
+    err, out = _call(client, "add_group_pronunciation", group_id=gid, word="ECMO", kind="reading",
+                     reading="一克膜", note="临床习惯读法")
+    assert not err and out["segments_with_word"] == 1
+    err, out = _call(client, "apply_group_pronunciations", group_id=gid)
+    assert not err and out["updated"] == 1 and out["project_ids"] == [pid]
+    err, out = _call(client, "preview_reading", text="ECMO", group_id=gid)
+    assert out["text"] == "一克膜"
+
+    err, out = _call(client, "get_group", group_id=gid)
+    assert not err, out
+    assert out["description"] == "给家属看的" and out["defaults"]["voice"] == "解说"
+    assert [d["title"] for d in out["documents"]] == ["第1集"] and out["documents"][0]["voice"] == "解说"
+    assert out["next"] == {"project_id": pid, "title": "第1集", "state": "待生成"}
+    assert out["pronunciations"][0]["word"] == "ECMO"
+    err, _ = _call(client, "update_group", group_id=gid)
+    assert err

@@ -362,3 +362,72 @@ def test_group_workspace(client):
     client.patch(f"/api/v1/projects/{loose['id']}", json={"group_id": None})
     client.patch(f"/api/v1/projects/{loose['id']}", json={"group_id": g["id"]})
     assert [p["id"] for p in client.get(f"/api/v1/groups/{g['id']}").json()["projects"]][-1] == loose["id"]
+
+
+def test_group_dictionary_and_roles(client):
+    """项目专用读音（只在本项目生效、优先于全局）、用到已有片段；项目共用的角色。"""
+    g = client.post("/api/v1/groups", json={"name": "ICU科普"}).json()
+    gid = g["id"]
+    base = f"/api/v1/groups/{gid}/dictionary"
+    drafts = client.post("/api/v1/text/preprocess", json={"text": "用ECMO求重根。\n家属请等候。", "use_llm": False}).json()
+    doc = client.post("/api/v1/projects", json={"title": "第1集", "group_id": gid, "segments": drafts["segments"]}).json()
+    seg = doc["segments"][0]
+    assert seg["text"] == "用E C M O求重根。"  # 建文稿时还没有项目读音
+    assert seg["pronunciations"] == [{"word": "重根", "pinyin": "chong2 gen1"}]  # 全局种子词典
+
+    r = client.post(base, json={"word": "ECMO", "kind": "reading", "reading": "一克膜", "note": "临床习惯读法"})
+    assert r.status_code == 201, r.text
+    assert r.json()["segment_count"] == 1 and r.json()["global_entry"] is None
+    over = client.post(base, json={"word": "重根", "pinyin": "zhong4 gen1", "note": "测试覆盖全局"}).json()
+    assert over["global_entry"] == "chong2 gen1"
+    assert client.post(base, json={"word": "ECMO", "kind": "reading", "reading": "x"}).status_code == 409
+    assert client.post(base, json={"word": "重根", "pinyin": "zz"}).status_code == 400
+    assert client.post("/api/v1/groups/999/dictionary", json={"word": "a", "kind": "reading", "reading": "b"}).status_code == 404
+
+    # 预处理、单段规范化：带项目时项目优先，不带时只有全局
+    pre = client.post("/api/v1/text/preprocess", json={"text": "用ECMO求重根。", "use_llm": False, "group_id": gid}).json()
+    assert pre["segments"][0]["text"] == "用一克膜求重根。"
+    assert pre["segments"][0]["pronunciations"] == [{"word": "重根", "pinyin": "zhong4 gen1"}]
+    plain = client.post("/api/v1/text/normalize", json={"text": "用ECMO求重根。"}).json()
+    assert plain["text"] == "用E C M O求重根。" and plain["pronunciations"][0]["pinyin"] == "chong2 gen1"
+
+    # 生成后用到已有片段：只动含词条的片段，变了的变成待重新生成
+    wait_job(client, client.post(f"/api/v1/projects/{doc['id']}/generate", json={}).json()["id"])
+    out = client.post(f"{base}/apply").json()
+    assert out == {"checked": 1, "updated": 1, "project_ids": [doc["id"]]}
+    segs = client.get(f"/api/v1/projects/{doc['id']}").json()["segments"]
+    assert segs[0]["text"] == "用一克膜求重根。" and segs[0]["pronunciations"] == [{"word": "重根", "pinyin": "zhong4 gen1"}]
+    assert segs[0]["audio_stale"] is True and segs[1]["audio_stale"] is False
+    assert client.post(f"{base}/apply").json()["updated"] == 0  # 再用一次没有变化
+
+    # 停用、改、删
+    e = client.patch(f"{base}/{over['id']}", json={"enabled": False}).json()
+    assert e["enabled"] is False
+    assert client.patch(f"{base}/{over['id']}", json={"word": "ECMO"}).status_code == 409
+    assert client.delete(f"{base}/{over['id']}").status_code == 204
+    assert [x["word"] for x in client.get(base).json()] == ["ECMO"]
+    other = client.post("/api/v1/groups", json={"name": "别的项目"}).json()
+    assert client.delete(f"/api/v1/groups/{other['id']}/dictionary/{r.json()['id']}").status_code == 404
+
+    # 项目共用的角色：各篇共用、按项目统计段数；删除后台词改为旁白
+    voice = client.post("/api/v1/voices", json={"name": "医生音色", "consent_note": "授权"}).json()
+    roles = f"/api/v1/groups/{gid}/roles"
+    doctor = client.post(roles, json={"name": " 医生 ", "voice_id": voice["id"]}).json()
+    assert doctor["name"] == "医生" and doctor["shared"] is True
+    assert client.post(roles, json={"name": "医生"}).status_code == 409
+    assert client.post(roles, json={"name": "护士", "voice_id": 999}).status_code == 400
+    d2 = client.post("/api/v1/projects", json={"title": "第2集", "group_id": gid, "kind": "drama"}).json()
+    client.put(f"/api/v1/projects/{d2['id']}/segments", json={"segments": [{"text": "你好。", "role_name": "医生"}]})
+    assert {r["name"] for r in client.get(f"/api/v1/projects/{d2['id']}/roles").json()} == {"医生"}  # 文稿里用的就是项目角色
+    assert client.get(roles).json()[0]["segment_count"] == 1
+    assert client.patch(f"{roles}/{doctor['id']}", json={"name": "主治医生"}).json()["name"] == "主治医生"
+    assert client.delete(f"{roles}/{doctor['id']}").status_code == 204
+    assert client.get(f"/api/v1/projects/{d2['id']}").json()["segments"][0]["role_id"] is None
+    assert client.delete(f"/api/v1/groups/{other['id']}/roles/{doctor['id']}").status_code == 404
+
+    # 删除项目：项目读音一起删掉
+    client.delete(f"/api/v1/groups/{gid}")
+    from app.core.db import SessionLocal
+    from app.models import GroupPronunciation
+    with SessionLocal() as s:
+        assert s.query(GroupPronunciation).count() == 0

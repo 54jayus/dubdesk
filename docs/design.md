@@ -302,6 +302,11 @@ class TTSEngine(ABC):
 | PUT | /api/v1/groups/{id}/order | 调整项目里文稿的顺序（须是该项目的全部文稿） |
 | POST | /api/v1/groups/{id}/generate | 一键生成：每篇只生成没生成和待重新生成的片段，各建一个任务；返回任务和跳过的文稿 |
 | POST | /api/v1/groups/{id}/export | 项目交付包（每篇一个交付包目录 + 整片音频、字幕和 project.json） |
+| GET/POST | /api/v1/groups/{id}/dictionary | 项目读音列表 / 新增（只在本项目生效，同一个词优先于全局词典） |
+| PATCH/DELETE | /api/v1/groups/{id}/dictionary/{entry_id} | 修改 / 删除项目读音 |
+| POST | /api/v1/groups/{id}/dictionary/apply | 用项目读音重新标注本项目里含这些词的已有片段 |
+| GET/POST | /api/v1/groups/{id}/roles | 项目共用的角色 / 新建 |
+| PATCH/DELETE | /api/v1/groups/{id}/roles/{role_id} | 改名、换音色 / 删除（台词改为旁白） |
 | POST | /api/v1/projects/move | 批量移进、移出项目（移进的排在最后） |
 | GET/POST | /api/v1/projects | 文稿列表 / 创建（在项目里新建时，没指定的类型、音色、引擎、领域用项目默认） |
 | GET/PATCH/DELETE | /api/v1/projects/{id} | 文稿详情（含片段）/ 修改 / 删除 |
@@ -334,6 +339,7 @@ class TTSEngine(ABC):
 | jobs | id, project_id, status, total, done, failed, error, created_at, finished_at |
 | job_items | id, job_id, segment_id, status, error |
 | pronunciation_entries | id, word, pinyin, category, note, enabled, priority |
+| group_pronunciations | id, group_id, word, kind, pinyin, reading, note, enabled, created_at（项目读音，(group_id, word) 唯一） |
 
 ---
 

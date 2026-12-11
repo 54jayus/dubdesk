@@ -443,7 +443,7 @@ async function runPreprocess() {
   notices.value = []
   try {
     await api.projects.update(props.id, { original_text: originalText.value })
-    const result = await api.text.preprocess(originalText.value, project.value.mode as Mode, useLlm.value && llmReady.value, project.value.subject as Subject, project.value.kind as Kind)
+    const result = await api.text.preprocess(originalText.value, project.value.mode as Mode, useLlm.value && llmReady.value, project.value.subject as Subject, project.value.kind as Kind, project.value.group_id ?? null)
     setProject(await api.projects.replaceSegments(props.id, result.segments))
     dismissedSnapshot.value = ''
     notices.value = result.warnings

@@ -4,7 +4,16 @@ import { api, errorMessage, type Role, type Voice } from '../api/client'
 import { confirmDialog, toast } from '../ui'
 
 /** 情景剧的角色面板：每个角色选一个音色。文稿在项目里时角色是项目共用的，同一部剧各集一起改。 */
-const props = defineProps<{ projectId: number; roles: Role[]; voices: Voice[]; inGroup: boolean; narratorVoiceId: number | null; hasNarrator: boolean }>()
+const props = defineProps<{ projectId?: number; groupId?: number; roles: Role[]; voices: Voice[]; inGroup: boolean; narratorVoiceId: number | null; hasNarrator: boolean }>()
+
+// 在文稿编辑页按文稿操作；在项目工作台（给了 groupId）直接操作项目共用的角色
+const scoped = {
+  create: (body: { name: string }) => (props.groupId ? api.groups.createRole(props.groupId, body) : api.projects.createRole(props.projectId!, body)),
+  update: (id: number, body: { name?: string; voice_id?: number | null }) =>
+    props.groupId ? api.groups.updateRole(props.groupId, id, body) : api.projects.updateRole(props.projectId!, id, body),
+  remove: (id: number) => (props.groupId ? api.groups.removeRole(props.groupId, id) : api.projects.removeRole(props.projectId!, id)),
+}
+const where = computed(() => (props.groupId ? '本项目' : '本篇'))
 const emit = defineEmits<{ changed: []; error: [string] }>()
 
 const busy = ref(false)
@@ -29,7 +38,7 @@ async function run(fn: () => Promise<unknown>, message?: string) {
 
 function setVoice(r: Role, e: Event) {
   const v = Number((e.target as HTMLSelectElement).value) || null
-  void run(() => api.projects.updateRole(props.projectId, r.id, { voice_id: v }),
+  void run(() => scoped.update(r.id, { voice_id: v }),
     r.shared && props.inGroup ? `「${r.name}」的音色已更新，本项目各篇共用` : undefined)
 }
 
@@ -37,7 +46,7 @@ function add() {
   const name = newName.value.trim()
   if (!name) return
   void run(async () => {
-    await api.projects.createRole(props.projectId, { name })
+    await scoped.create({ name })
     newName.value = ''
   })
 }
@@ -51,18 +60,18 @@ function rename(r: Role) {
   const name = editName.value.trim()
   editingId.value = null
   if (!name || name === r.name) return
-  void run(() => api.projects.updateRole(props.projectId, r.id, { name }))
+  void run(() => scoped.update(r.id, { name }))
 }
 
 async function remove(r: Role) {
   const ok = await confirmDialog({
     title: `删除角色「${r.name}」？`,
-    message: (r.segment_count ? `本篇有 ${r.segment_count} 段是这个角色说的，删除后改为旁白。` : '')
-      + (r.shared && props.inGroup ? '这个角色是项目共用的，同项目其他各篇里的台词也会改为旁白。' : ''),
+    message: (r.segment_count ? `${where.value}有 ${r.segment_count} 段是这个角色说的，删除后改为旁白。` : '')
+      + (r.shared && props.inGroup && !props.groupId ? '这个角色是项目共用的，同项目其他各篇里的台词也会改为旁白。' : ''),
     confirmText: '删除',
     danger: true,
   })
-  if (ok) void run(() => api.projects.removeRole(props.projectId, r.id), '角色已删除')
+  if (ok) void run(() => scoped.remove(r.id), '角色已删除')
 }
 </script>
 
@@ -70,7 +79,8 @@ async function remove(r: Role) {
   <section class="card roles">
     <div class="row">
       <h2>角色</h2>
-      <span class="muted small">每个角色一个音色；没有说话人的叙述是旁白，用上面选的音色<template v-if="inGroup">。角色在本项目各篇共用</template></span>
+      <span v-if="groupId" class="muted small">情景剧的角色在本项目各篇共用：在这里配一次音色，各篇都用上；旁白用各篇自己的音色</span>
+      <span v-else class="muted small">每个角色一个音色；没有说话人的叙述是旁白，用上面选的音色<template v-if="inGroup">。角色在本项目各篇共用</template></span>
     </div>
     <div v-if="missing.length" class="warn small">{{ missing.join('、') }} 还没有选音色，选好后才能生成</div>
     <div v-if="!narratorVoiceId && hasNarrator" class="warn small">有旁白片段，请在上方「旁白音色」里选择音色</div>
@@ -88,7 +98,7 @@ async function remove(r: Role) {
           @blur="rename(r)"
         />
         <button v-else type="button" class="name" title="点击改名" :disabled="busy" @click="startRename(r)">{{ r.name }}</button>
-        <span v-if="r.shared && inGroup" class="badge plain" title="同一项目的各篇文稿共用这个角色和它的音色">项目共用</span>
+        <span v-if="r.shared && inGroup && !groupId" class="badge plain" title="同一项目的各篇文稿共用这个角色和它的音色">项目共用</span>
         <span class="muted small nowrap">{{ r.segment_count ?? 0 }} 段</span>
         <div class="spacer" />
         <select :value="r.voice_id ?? ''" :disabled="busy" :aria-label="`${r.name}的音色`" :class="{ unset: !r.voice_id }" @change="setVoice(r, $event)">

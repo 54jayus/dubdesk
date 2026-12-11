@@ -22,6 +22,10 @@ export type Group = S['GroupOut']
 export type GroupDetail = S['GroupDetail']
 export type GroupPatch = S['GroupPatch']
 export type GroupGenerateOut = S['GroupGenerateOut']
+export type GroupDictEntry = S['GroupDictEntryOut']
+export type GroupDictEntryIn = S['GroupDictEntryIn']
+export type GroupDictEntryPatch = S['GroupDictEntryPatch']
+export type GroupDictApplyOut = S['GroupDictApplyOut']
 export type GroupSuggestion = S['GroupSuggestion']
 export type Segment = S['SegmentOut']
 export type Role = S['RoleOut']
@@ -217,8 +221,9 @@ export const api = {
   },
 
   text: {
-    preprocess: (text: string, mode: Mode, use_llm: boolean, subject: Subject, kind: Kind = 'lecture') =>
-      req<PreprocessOut>('POST', '/text/preprocess', { text, mode, use_llm, subject, kind }),
+    /** groupId：文稿所在项目，叠加项目专用读音 */
+    preprocess: (text: string, mode: Mode, use_llm: boolean, subject: Subject, kind: Kind = 'lecture', groupId: number | null = null) =>
+      req<PreprocessOut>('POST', '/text/preprocess', { text, mode, use_llm, subject, kind, group_id: groupId }),
   },
 
   groups: {
@@ -235,6 +240,18 @@ export const api = {
     /** 项目交付包：每篇一个交付包目录 + 整片音频、字幕和 project.json；gapMs 是整片里篇与篇之间的空白 */
     export: (id: number, name: string, gapMs = 1000) =>
       download('POST', `/groups/${id}/export${q({ gap_ms: gapMs })}`, `${name}_项目交付包.zip`),
+    roles: (id: number) => req<Role[]>('GET', `/groups/${id}/roles`),
+    createRole: (id: number, body: RoleIn) => req<Role>('POST', `/groups/${id}/roles`, body),
+    updateRole: (id: number, roleId: number, body: RolePatch) => req<Role>('PATCH', `/groups/${id}/roles/${roleId}`, body),
+    removeRole: (id: number, roleId: number) => req<void>('DELETE', `/groups/${id}/roles/${roleId}`),
+    /** 项目专用读音：只在本项目生效，同一个词优先于全局词典 */
+    dictionary: (id: number) => req<GroupDictEntry[]>('GET', `/groups/${id}/dictionary`),
+    addEntry: (id: number, body: GroupDictEntryIn) => req<GroupDictEntry>('POST', `/groups/${id}/dictionary`, body),
+    updateEntry: (id: number, entryId: number, body: GroupDictEntryPatch) =>
+      req<GroupDictEntry>('PATCH', `/groups/${id}/dictionary/${entryId}`, body),
+    removeEntry: (id: number, entryId: number) => req<void>('DELETE', `/groups/${id}/dictionary/${entryId}`),
+    /** 按项目读音重新标注已有片段（只动原文含这些词的），变了的片段待重新生成 */
+    applyDictionary: (id: number) => req<GroupDictApplyOut>('POST', `/groups/${id}/dictionary/apply`),
     remove: (id: number) => req<void>('DELETE', `/groups/${id}`),
     suggestions: () => req<GroupSuggestion[]>('GET', '/groups/suggestions'),
   },

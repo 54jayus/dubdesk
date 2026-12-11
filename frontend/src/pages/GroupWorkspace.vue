@@ -2,9 +2,11 @@
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { usePolling } from '../composables'
 import { useRouter } from 'vue-router'
-import { api, errorMessage, type Engine, type GroupDetail, type GroupPatch, type ProjectListItem, type Voice } from '../api/client'
+import { api, errorMessage, type Engine, type GroupDetail, type GroupPatch, type ProjectListItem, type Role, type Voice } from '../api/client'
 import { confirmDialog, toast } from '../ui'
 import MenuButton, { type MenuItem } from '../components/MenuButton.vue'
+import GroupDictionary from '../components/GroupDictionary.vue'
+import RolePanel from '../components/RolePanel.vue'
 import { nextStep, projectStage } from '../projectStage'
 import { fmtDuration, fmtWhen, moveItem } from '../groupView'
 
@@ -25,10 +27,25 @@ const next = computed(() => nextStep(docs.value))
 const pct = computed(() => (group.value?.segment_count ? Math.round(((group.value.done_count ?? 0) / group.value.segment_count) * 100) : 0))
 const voiceName = (id: number | null | undefined) => voices.value.find((v) => v.id === id)?.name ?? '未选择音色'
 const busy = computed(() => new Set(group.value?.busy_project_ids ?? []))
+// 情景剧的角色：项目里有情景剧、默认类型是情景剧或已经有角色时显示角色面板
+const roles = ref<Role[]>([])
+const showRoles = computed(() =>
+  roles.value.length > 0 || group.value?.default_kind === 'drama' || docs.value.some((p) => p.kind === 'drama'),
+)
+async function loadRoles() {
+  try {
+    roles.value = await api.groups.roles(props.id)
+  } catch (e) {
+    toast(errorMessage(e), 'error')
+  }
+}
 
 async function load() {
   try {
-    const [g, all, v, e] = await Promise.all([api.groups.get(props.id), api.projects.list(), api.voices.list(), api.engines()])
+    const [g, all, v, e, r] = await Promise.all([
+      api.groups.get(props.id), api.projects.list(), api.voices.list(), api.engines(), api.groups.roles(props.id),
+    ])
+    roles.value = r
     group.value = g
     others.value = all.filter((p) => p.group_id !== props.id)
     voices.value = v
@@ -392,6 +409,20 @@ onMounted(load)
             </li>
           </ol>
           <div v-else class="empty small">这个项目里还没有文稿：在上方输入标题新建，或从右侧把已有文稿移进来。</div>
+
+          <RolePanel
+            v-if="showRoles"
+            class="block"
+            :group-id="group.id"
+            :roles="roles"
+            :voices="voices"
+            :in-group="true"
+            :narrator-voice-id="null"
+            :has-narrator="false"
+            @changed="loadRoles(); refresh()"
+            @error="(m: string) => toast(m, 'error')"
+          />
+          <GroupDictionary class="block" :group-id="group.id" @applied="refresh" />
         </div>
 
         <aside class="side">
@@ -459,6 +490,7 @@ onMounted(load)
 .warnc { color: var(--warn); }
 .accentc { color: var(--accent); }
 .actions { gap: 6px; }
+.block { margin-top: 36px; }
 .next { margin: 0; }
 .next.ok { color: var(--ok); }
 .layout { display: grid; grid-template-columns: minmax(0, 1fr) 240px; gap: 40px; align-items: start; }

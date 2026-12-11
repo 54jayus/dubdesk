@@ -415,14 +415,14 @@ def update_segment(segment_id: int, body: SegmentPatch, session: Session = Depen
         seg.warnings = [w for w in seg.warnings if not ((m := _UNHINTED_WARNING_RE.match(w)) and m.group(1) not in words)]
     if body.renormalize and body.text is not None:
         seg.source_text = body.text
-        text, prons, warns = finalize(body.text, load_dictionary(session), seg.project.subject, seg.readings)
+        text, prons, warns = finalize(body.text, load_dictionary(session, seg.project.group_id), seg.project.subject, seg.readings)
         seg.text = text
         if body.pronunciations is None:
             seg.pronunciations = prons
         seg.warnings = warns
     elif "readings" in data:
         # 只改读法：按原文重新规范化；保留 AI 和人工的提醒、仍在朗读文本里的读音标注
-        text, prons, warns = finalize(seg.source_text, load_dictionary(session), seg.project.subject, seg.readings)
+        text, prons, warns = finalize(seg.source_text, load_dictionary(session, seg.project.group_id), seg.project.subject, seg.readings)
         seg.text = text
         if body.pronunciations is None:
             kept = [p for p in seg.pronunciations if p["word"] in text]

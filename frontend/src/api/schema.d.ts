@@ -399,6 +399,104 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/groups/{group_id}/dictionary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Group Dictionary */
+        get: operations["list_group_dictionary_api_v1_groups__group_id__dictionary_get"];
+        put?: never;
+        /** Create Group Entry */
+        post: operations["create_group_entry_api_v1_groups__group_id__dictionary_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/groups/{group_id}/dictionary/{entry_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Group Entry */
+        delete: operations["delete_group_entry_api_v1_groups__group_id__dictionary__entry_id__delete"];
+        options?: never;
+        head?: never;
+        /** Update Group Entry */
+        patch: operations["update_group_entry_api_v1_groups__group_id__dictionary__entry_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/groups/{group_id}/dictionary/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Apply Dictionary */
+        post: operations["apply_dictionary_api_v1_groups__group_id__dictionary_apply_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/groups/{group_id}/roles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Group Roles
+         * @description 项目共用的角色，segment_count 是本项目各篇里由它说的段数。
+         */
+        get: operations["list_group_roles_api_v1_groups__group_id__roles_get"];
+        put?: never;
+        /** Create Group Role */
+        post: operations["create_group_role_api_v1_groups__group_id__roles_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/groups/{group_id}/roles/{role_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Group Role
+         * @description 删除角色，本项目各篇里用到它的片段改为旁白。
+         */
+        delete: operations["delete_group_role_api_v1_groups__group_id__roles__role_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Group Role
+         * @description 改名、换音色：本项目各篇都跟着变（已生成的音频会显示待重新生成）。
+         */
+        patch: operations["update_group_role_api_v1_groups__group_id__roles__role_id__patch"];
+        trace?: never;
+    };
     "/api/v1/projects": {
         parameters: {
             query?: never;
@@ -1374,6 +1472,94 @@ export interface components {
             busy_project_ids?: number[];
         };
         /**
+         * GroupDictApplyOut
+         * @description 把项目专用读音用到已有片段：按原文重新规范化含这些词的片段（保留读法替换、AI 和人工的提醒）。
+         */
+        GroupDictApplyOut: {
+            /**
+             * Checked
+             * @default 0
+             */
+            checked?: number;
+            /**
+             * Updated
+             * @default 0
+             */
+            updated?: number;
+            /** Project Ids */
+            project_ids?: number[];
+        };
+        /** GroupDictEntryIn */
+        GroupDictEntryIn: {
+            /** Word */
+            word: string;
+            /**
+             * Kind
+             * @default pinyin
+             * @enum {string}
+             */
+            kind?: "pinyin" | "reading";
+            /**
+             * Pinyin
+             * @default
+             */
+            pinyin?: string;
+            /**
+             * Reading
+             * @default
+             */
+            reading?: string;
+            /**
+             * Note
+             * @default
+             */
+            note?: string;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled?: boolean;
+        };
+        /** GroupDictEntryOut */
+        GroupDictEntryOut: {
+            /** Id */
+            id: number;
+            /** Word */
+            word: string;
+            /** Kind */
+            kind: string;
+            /** Pinyin */
+            pinyin: string;
+            /** Reading */
+            reading: string;
+            /** Note */
+            note: string;
+            /** Enabled */
+            enabled: boolean;
+            /** Global Entry */
+            global_entry?: string | null;
+            /**
+             * Segment Count
+             * @default 0
+             */
+            segment_count?: number;
+        };
+        /** GroupDictEntryPatch */
+        GroupDictEntryPatch: {
+            /** Word */
+            word?: string | null;
+            /** Kind */
+            kind?: ("pinyin" | "reading") | null;
+            /** Pinyin */
+            pinyin?: string | null;
+            /** Reading */
+            reading?: string | null;
+            /** Note */
+            note?: string | null;
+            /** Enabled */
+            enabled?: boolean | null;
+        };
+        /**
          * GroupGenerateOut
          * @description 项目一键生成：按项目里的顺序，给每篇还有没生成或待重新生成片段的文稿各建一个任务。
          */
@@ -1683,6 +1869,8 @@ export interface components {
              * @enum {string}
              */
             subject?: "general" | "math" | "electrical";
+            /** Group Id */
+            group_id?: number | null;
         };
         /** NormalizeOut */
         NormalizeOut: {
@@ -1720,6 +1908,8 @@ export interface components {
              * @enum {string}
              */
             kind?: "lecture" | "drama";
+            /** Group Id */
+            group_id?: number | null;
         };
         /** PreprocessOut */
         PreprocessOut: {
@@ -3268,6 +3458,301 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GroupOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_group_dictionary_api_v1_groups__group_id__dictionary_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupDictEntryOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_group_entry_api_v1_groups__group_id__dictionary_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GroupDictEntryIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupDictEntryOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_group_entry_api_v1_groups__group_id__dictionary__entry_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group_id: number;
+                entry_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_group_entry_api_v1_groups__group_id__dictionary__entry_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group_id: number;
+                entry_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GroupDictEntryPatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupDictEntryOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    apply_dictionary_api_v1_groups__group_id__dictionary_apply_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupDictApplyOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_group_roles_api_v1_groups__group_id__roles_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_group_role_api_v1_groups__group_id__roles_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RoleIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_group_role_api_v1_groups__group_id__roles__role_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group_id: number;
+                role_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_group_role_api_v1_groups__group_id__roles__role_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group_id: number;
+                role_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RolePatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleOut"];
                 };
             };
             /** @description Validation Error */

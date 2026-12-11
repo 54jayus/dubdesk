@@ -41,6 +41,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
+from app.api import group_resources as group_resources_api
 from app.api import groups as groups_api
 from app.api import projects as projects_api
 from app.api import voices as voices_api
@@ -50,6 +51,8 @@ from app.engines.base import DEFAULT_EMO_WEIGHT, EMOTION_KEYS
 from app.mcp_tools.guide import GUIDE, INSTRUCTIONS
 from app.models import Job, Project, ProjectGroup, PronunciationEntry, Role, Segment, Voice
 from app.schemas import (
+    GroupDictEntryIn,
+    GroupPatch,
     ProjectIn,
     ProjectPatch,
     Pronunciation,
@@ -328,7 +331,7 @@ def _drafts(
 ) -> tuple[list[SegmentDraft], list[tuple[int, str]], list[tuple[int, dict[str, str]]]]:
     """返回 (片段, 未采用的读音标注, 采用了但系统没有提示的锁定)。读音标注有误不拒绝整批写入：只跳过那一条，交回给 AI 单独修正，
     避免为一条标注重发全部分段（试用中整篇重发一次要两三分钟）。没有提示的锁定按 _screen_locks 的规则处理。"""
-    dictionary = load_dictionary(session)
+    dictionary = load_dictionary(session, project.group_id)
     drafts = []
     skipped: list[tuple[int, str]] = []
     unhinted: list[tuple[int, dict[str, str]]] = []
@@ -413,6 +416,63 @@ def _register_tools(srv: MCPServer) -> None:
         with session_scope() as s:
             return [{"id": g.id, "name": g.name, "project_count": g.project_count} for g in groups_api.list_groups(s)]
 
+    @srv.tool(title="查看项目", annotations=ro)
+    @_logged
+    def get_group(group_id: Annotated[int, Field(description="项目编号，list_groups 查看")]) -> dict[str, Any]:
+        """项目概览：简介、默认设置、按项目里的顺序排的文稿和各篇进度、汇总进度、下一步该做哪篇、
+        项目共用的角色、项目专用读音。处理一个项目前先看这个。"""
+        with session_scope() as s:
+            d = groups_api.get_group_detail(group_id, s)
+            voices = {v.id: v.name for v in s.scalars(select(Voice))}
+            docs = []
+            nxt = None
+            for p in d.projects:
+                total, done = p.segment_count or 0, p.done_count or 0
+                state = ("未分段" if not total else "待生成" if done < total or p.stale_count else
+                         "待试听" if p.listen_count else "已导出" if p.exported_at else "可导出")
+                docs.append({"id": p.id, "title": p.title, "kind": p.kind, "state": state, "segments": total,
+                             "done": done, "stale": p.stale_count, "needs_listening": p.listen_count,
+                             "duration": round(p.duration or 0, 1), "voice": voices.get(p.voice_id or 0)})
+                if nxt is None and state in ("未分段", "待生成", "待试听"):
+                    nxt = {"project_id": p.id, "title": p.title, "state": state}
+            return {
+                "id": d.id, "name": d.name, "description": d.description,
+                "defaults": {"voice": voices.get(d.default_voice_id or 0), "voice_id": d.default_voice_id,
+                             "engine_id": d.default_engine_id, "kind": d.default_kind, "subject": d.default_subject},
+                "summary": {"documents": d.project_count, "segments": d.segment_count, "done": d.done_count,
+                            "stale": d.stale_count, "needs_listening": d.listen_count,
+                            "duration": round(d.duration or 0, 1), "generating": d.busy_project_ids},
+                "next": nxt,
+                "documents": docs,
+                "roles": [{"id": r.id, "name": r.name, "voice": voices.get(r.voice_id or 0), "voice_id": r.voice_id,
+                           "segments": r.segment_count} for r in group_resources_api.list_group_roles(group_id, s)],
+                "pronunciations": [{"word": e.word, "kind": e.kind, "pinyin": e.pinyin, "reading": e.reading,
+                                    "enabled": e.enabled, "segments": e.segment_count}
+                                   for e in group_resources_api.list_group_dictionary(group_id, s)],
+            }
+
+    @srv.tool(title="修改项目", annotations=rw)
+    @_logged
+    def update_group(
+        group_id: int,
+        name: Annotated[str | None, Field(min_length=1, max_length=100, description="新项目名")] = None,
+        description: Annotated[str | None, Field(max_length=2000, description="项目简介；传空串清除")] = None,
+        default_voice_id: Annotated[int | None, Field(description="默认音色编号（list_voices）；0 表示不设默认")] = None,
+        default_kind: Annotated[Kind | None, Field(description="默认文稿类型")] = None,
+        default_subject: Annotated[Subject | None, Field(description="默认内容领域")] = None,
+    ) -> dict[str, Any]:
+        """改项目名、简介和默认设置。默认设置只影响之后在项目里新建的文稿，已建的不变。"""
+        body: dict[str, Any] = {k: v for k, v in {"name": name, "description": description, "default_kind": default_kind,
+                                                  "default_subject": default_subject}.items() if v is not None}
+        if default_voice_id is not None:
+            body["default_voice_id"] = default_voice_id or None
+        if not body:
+            raise ToolError("没有要修改的内容")
+        with session_scope() as s:
+            g = groups_api.update_group(group_id, GroupPatch(**body), s)
+            return {"id": g.id, "name": g.name, "description": g.description, "default_voice_id": g.default_voice_id,
+                    "default_kind": g.default_kind, "default_subject": g.default_subject}
+
     @srv.tool(title="新建项目", annotations=rw)
     @_logged
     def create_group(name: Annotated[str, Field(min_length=1, max_length=100)]) -> dict[str, Any]:
@@ -479,7 +539,7 @@ def _register_tools(srv: MCPServer) -> None:
     ) -> dict[str, Any]:
         """新建文稿，先按规则自动分段（可立即生成）。之后建议按 get_guide(preprocess) 的规则重新分段并用 set_segments 写回。"""
         with session_scope() as s:
-            result = preprocess(text, mode, False, get_settings(), load_dictionary(s), subject=subject, kind=kind)
+            result = preprocess(text, mode, False, get_settings(), load_dictionary(s, group_id), subject=subject, kind=kind)
             drafts = [SegmentDraft(**seg.__dict__) for seg in result.segments]
             # 没给音色时不传：在项目里新建会用项目的默认音色
             body = ProjectIn(title=title, original_text=text, mode=mode, subject=subject, group_id=group_id, kind=kind,
@@ -602,7 +662,7 @@ def _register_tools(srv: MCPServer) -> None:
                 data["pause_after_ms"] = pause_after_ms
             if pronunciations is not None:
                 p_ = projects_api._get_project(s, seg.project_id)
-                synth, dict_prons, _w = finalize(source, load_dictionary(s), p_.subject,
+                synth, dict_prons, _w = finalize(source, load_dictionary(s, p_.group_id), p_.subject,
                                                  data.get("readings", seg.readings))
                 locks = _check_pronunciations(pronunciations, synth)
                 data["pronunciations"], skipped, confirmed = _screen_locks(synth, dict_prons, locks, confirm_unhinted)
@@ -634,11 +694,12 @@ def _register_tools(srv: MCPServer) -> None:
         subject: Subject = "general",
         readings: Annotated[list[Reading] | None, Field(
             max_length=20, description="试用的读法替换（不保存），看换成同音字后的朗读文本")] = None,
+        group_id: Annotated[int | None, Field(description="文稿所在项目：同时应用项目专用读音（list_group_dictionary 查看）")] = None,
     ) -> dict[str, Any]:
         """查看文字实际会怎么读：规范化后的朗读文本、会应用的读音标注、需要留意的提示（多音字、字母串）。
         建议分段前对全文调用一次：hints 只出现在模型可能读错的位置，context 是提示所在的上下文。"""
         with session_scope() as s:
-            synth, prons, warns = finalize(text, load_dictionary(s), subject,
+            synth, prons, warns = finalize(text, load_dictionary(s, group_id), subject,
                                            [r.model_dump() for r in readings or []])
         hints = [{"kind": h["kind"], "text": h["text"], "context": synth[max(0, h["start"] - 10):h["end"] + 10].replace("\n", " "),
                   "note": h["note"], **({"locks": h["locks"]} if h.get("locks") else {})}
@@ -1052,6 +1113,34 @@ def _register_tools(srv: MCPServer) -> None:
                                      category=category, note=note))
             s.commit()
         return {"ok": True, "word": word.strip(), "kind": kind, "pinyin": pinyin_, "reading": reading_}
+
+    @srv.tool(title="加入项目读音", annotations=rw)
+    @_logged
+    def add_group_pronunciation(
+        group_id: Annotated[int, Field(description="项目编号，list_groups 查看")],
+        word: Annotated[str, Field(min_length=1, max_length=50)],
+        note: Annotated[str, Field(min_length=2, max_length=200, description="读法出处或理由（必填）")],
+        kind: Annotated[Literal["pinyin", "reading"], Field(
+            description="pinyin 多音字拼音标注 / reading 整词读法替换（如 ECMO 读作 E C M O）")] = "pinyin",
+        pinyin: Annotated[str, Field(max_length=200, description="kind=pinyin 时必填，如 chong2 gen1")] = "",
+        reading: Annotated[str, Field(max_length=200, description="kind=reading 时必填")] = "",
+    ) -> dict[str, Any]:
+        """加入项目专用读音：只在这个项目的文稿里生效，同一个词优先于全局词典。适合只在这个题材里出现、
+        或在这个题材里读法不同的词（医学、专业缩写）。已有片段要用 apply_group_pronunciations 才会重新标注。"""
+        with session_scope() as s:
+            e = group_resources_api.create_group_entry(
+                group_id, GroupDictEntryIn(word=word, kind=kind, pinyin=pinyin, reading=reading, note=note), s)
+            return {"id": e.id, "word": e.word, "kind": e.kind, "pinyin": e.pinyin, "reading": e.reading,
+                    "overrides_global": e.global_entry, "segments_with_word": e.segment_count}
+
+    @srv.tool(title="用项目读音重新标注", annotations=destructive)
+    @_logged
+    def apply_group_pronunciations(group_id: int) -> dict[str, Any]:
+        """按项目专用读音重新标注本项目已有的片段（只动原文含这些词的）：朗读文本和这些词的读音标注按词条重算，
+        片段的读法替换和提醒保留。变了的片段已生成的音频会变成待重新生成，须先征得用户同意。"""
+        with session_scope() as s:
+            out = group_resources_api.apply_group_dictionary(s, group_id)
+            return out.model_dump()
 
 
 # ---- 挂载 -----------------------------------------------------------------

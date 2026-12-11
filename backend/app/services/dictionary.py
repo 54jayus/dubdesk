@@ -9,7 +9,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import PronunciationEntry
+from app.models import GroupPronunciation, PronunciationEntry
 from app.services.text.pronunciation import (
     PronunciationDict,
     normalize_pinyin,
@@ -20,20 +20,39 @@ from app.services.text.pronunciation import (
 log = logging.getLogger(__name__)
 
 
-def load_dictionary(session: Session) -> PronunciationDict:
+def load_dictionary(session: Session, group_id: int | None = None) -> PronunciationDict:
+    """全局词典；给了项目时再叠加项目专用读音：项目里有的词整条替换全局的（不管是拼音标注还是读法替换）。"""
+    entries: dict[str, str] = {}
+    readings: dict[str, str] = {}
+    own = group_words(session, group_id, enabled_only=True)
+    for w, (kind, pinyin, reading) in own.items():
+        if kind == "reading":
+            readings[w] = reading
+        else:
+            entries[w] = pinyin
     rows = session.scalars(
         select(PronunciationEntry)
         .where(PronunciationEntry.enabled.is_(True))
         .order_by(PronunciationEntry.priority.desc())
     ).all()
-    entries: dict[str, str] = {}
-    readings: dict[str, str] = {}
     for r in rows:
+        if r.word in own:
+            continue
         if r.kind == "reading":
             readings.setdefault(r.word, r.reading)
         else:
             entries.setdefault(r.word, r.pinyin)
     return PronunciationDict(entries, readings)
+
+
+def group_words(session: Session, group_id: int | None, enabled_only: bool = False) -> dict[str, tuple[str, str, str]]:
+    """项目专用读音 {词: (类型, 拼音, 读法)}。"""
+    if group_id is None:
+        return {}
+    stmt = select(GroupPronunciation).where(GroupPronunciation.group_id == group_id)
+    if enabled_only:
+        stmt = stmt.where(GroupPronunciation.enabled.is_(True))
+    return {r.word: (r.kind, r.pinyin, r.reading) for r in session.scalars(stmt).all()}
 
 
 def check_entry(word: str, kind: str, pinyin: str, reading: str) -> tuple[str | None, str, str]:

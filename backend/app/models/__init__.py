@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.db import Base
@@ -239,6 +239,24 @@ class PronunciationEntry(Base):
     note: Mapped[str] = mapped_column(Text, default="")
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     priority: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class GroupPronunciation(Base):
+    """项目专用读音：只在这个项目的文稿里生效，同一个词优先于全局词典（如医学科普里的 ECMO、PICC）。"""
+
+    __tablename__ = "group_pronunciations"
+    __table_args__ = (UniqueConstraint("group_id", "word"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    group_id: Mapped[int] = mapped_column(ForeignKey("project_groups.id", ondelete="CASCADE"), index=True)
+    word: Mapped[str] = mapped_column(String(50))
+    # 同全局词典：pinyin 多音字拼音标注；reading 整词读法替换（如 ECMO → E C M O）
+    kind: Mapped[str] = mapped_column(String(10), default="pinyin")
+    pinyin: Mapped[str] = mapped_column(String(200), default="")
+    reading: Mapped[str] = mapped_column(String(200), default="")
+    note: Mapped[str] = mapped_column(Text, default="")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class AppSetting(Base):

@@ -18,7 +18,7 @@ router = APIRouter(prefix="/text", tags=["text"], dependencies=[Depends(require_
 
 @router.post("/preprocess", response_model=PreprocessOut)
 async def preprocess_text(body: PreprocessIn, session: Session = Depends(get_session)) -> PreprocessOut:
-    dictionary = load_dictionary(session)
+    dictionary = load_dictionary(session, body.group_id)
     try:
         # LLM 调用是网络 IO，放到线程池，不阻塞事件循环，也不占用 GPU 队列
         result = await run_in_threadpool(
@@ -37,5 +37,5 @@ async def preprocess_text(body: PreprocessIn, session: Session = Depends(get_ses
 @router.post("/normalize", response_model=NormalizeOut)
 def normalize_text(body: NormalizeIn, session: Session = Depends(get_session)) -> NormalizeOut:
     """单段规范化 + 词典标注，用于编辑片段后预览朗读文本。"""
-    text, prons, warns = finalize(body.text, load_dictionary(session), body.subject)
+    text, prons, warns = finalize(body.text, load_dictionary(session, body.group_id), body.subject)
     return NormalizeOut(text=text, pronunciations=prons, warnings=warns)

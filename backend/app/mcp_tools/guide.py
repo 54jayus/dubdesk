@@ -12,6 +12,9 @@ GUIDE: dict[str, str] = {
 - 文稿（project）：一篇要配音的文字，含原文 original_text 和若干片段（segment）。
 - 项目（group）：文稿的分组，如同一部剧的各集、同一门课的各讲。文稿多时先 list_groups，再 list_projects(group_id=…)；
   新建文稿时用 group_id 归到项目里，整理已有文稿用 move_projects。只有一层，不嵌套。
+  处理一个项目前先 get_group 看概览（顺序、进度、下一步、角色、项目读音）；简介和默认设置用 update_group 改。
+  只在这个题材里出现或读法不同的词（如医学缩写）用 add_group_pronunciation 加项目读音，不要加进全局词典；
+  已有片段要应用时，征得用户同意后调用 apply_group_pronunciations。
   整个项目一起做：generate_group 按项目里的顺序生成各篇没生成和改过的片段，export_group_package 导出项目交付包（每篇一个目录 + 整片音频和字幕）。
 - 片段：一次合成的单位。source_text 是你写的原文，text 是系统规范化后实际朗读的文本（数字、公式、单位已转成读法）。
 - 音色（voice）：克隆的说话人，含多段参考录音，按风格（讲解、提问、强调……）挑选参考片段。
