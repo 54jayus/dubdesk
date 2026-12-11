@@ -445,6 +445,7 @@ class GroupDetail(GroupOut):
     projects: list[ProjectListItem] = Field(default_factory=list)
     stale_count: int = 0
     listen_count: int = 0
+    busy_project_ids: list[int] = Field(default_factory=list)  # 有进行中生成任务的文稿
 
 
 class GroupOrder(BaseModel):
@@ -615,3 +616,18 @@ class DictImportIn(BaseModel):
 class DictImportOut(BaseModel):
     imported: int
     errors: list[str]
+
+
+# ---- 项目一键生成 -----------------------------------------------------------
+class GroupSkip(BaseModel):
+    project_id: int
+    title: str
+    reason: str
+
+
+class GroupGenerateOut(BaseModel):
+    """项目一键生成：按项目里的顺序，给每篇还有没生成或待重新生成片段的文稿各建一个任务。"""
+
+    jobs: list[JobOut] = Field(default_factory=list)
+    skipped: list[GroupSkip] = Field(default_factory=list)  # 没法生成的文稿和原因（没分段、没选音色、正在生成）
+    up_to_date: int = 0  # 已经都生成好、不用再生成的篇数

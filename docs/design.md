@@ -300,6 +300,8 @@ class TTSEngine(ABC):
 | GET/POST | /api/v1/groups | 项目列表（带篇数、片段数、已生成数、已生成时长、最近修改）/ 新建 |
 | GET/PATCH/DELETE | /api/v1/groups/{id} | 项目工作台（按顺序的文稿 + 汇总）/ 改名、简介、默认设置 / 删除（文稿保留） |
 | PUT | /api/v1/groups/{id}/order | 调整项目里文稿的顺序（须是该项目的全部文稿） |
+| POST | /api/v1/groups/{id}/generate | 一键生成：每篇只生成没生成和待重新生成的片段，各建一个任务；返回任务和跳过的文稿 |
+| POST | /api/v1/groups/{id}/export | 项目交付包（每篇一个交付包目录 + 整片音频、字幕和 project.json） |
 | POST | /api/v1/projects/move | 批量移进、移出项目（移进的排在最后） |
 | GET/POST | /api/v1/projects | 文稿列表 / 创建（在项目里新建时，没指定的类型、音色、引擎、领域用项目默认） |
 | GET/PATCH/DELETE | /api/v1/projects/{id} | 文稿详情（含片段）/ 修改 / 删除 |

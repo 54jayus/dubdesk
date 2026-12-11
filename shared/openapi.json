@@ -937,6 +937,104 @@
         }
       }
     },
+    "/api/v1/groups/{group_id}/generate": {
+      "post": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "Generate Group",
+        "description": "项目一键生成：按项目里的顺序，每篇只生成还没生成和改过待重新生成的片段，各建一个任务排队。\n没法生成的文稿跳过并说明原因，不影响其他篇。",
+        "operationId": "generate_group_api_v1_groups__group_id__generate_post",
+        "parameters": [
+          {
+            "name": "group_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Group Id"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupGenerateOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/groups/{group_id}/export": {
+      "post": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "Export Group",
+        "description": "项目交付包：按项目里的顺序，每篇一个交付包目录，外加整片音频、整片字幕和 project.json。\n须每篇都已全部生成；有没生成完的文稿时拒绝并列出是哪几篇。",
+        "operationId": "export_group_api_v1_groups__group_id__export_post",
+        "parameters": [
+          {
+            "name": "group_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Group Id"
+            }
+          },
+          {
+            "name": "gap_ms",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 10000,
+              "minimum": 0,
+              "description": "整片音频里篇与篇之间的空白（毫秒）",
+              "default": 1000,
+              "title": "Gap Ms"
+            },
+            "description": "整片音频里篇与篇之间的空白（毫秒）"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/groups/{group_id}/order": {
       "put": {
         "tags": [
@@ -3885,6 +3983,13 @@
             "type": "integer",
             "title": "Listen Count",
             "default": 0
+          },
+          "busy_project_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Busy Project Ids"
           }
         },
         "type": "object",
@@ -3895,6 +4000,32 @@
         ],
         "title": "GroupDetail",
         "description": "项目工作台：项目信息 + 按顺序排的文稿 + 汇总的进度。"
+      },
+      "GroupGenerateOut": {
+        "properties": {
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/JobOut"
+            },
+            "type": "array",
+            "title": "Jobs"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/components/schemas/GroupSkip"
+            },
+            "type": "array",
+            "title": "Skipped"
+          },
+          "up_to_date": {
+            "type": "integer",
+            "title": "Up To Date",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "GroupGenerateOut",
+        "description": "项目一键生成：按项目里的顺序，给每篇还有没生成或待重新生成片段的文稿各建一个任务。"
       },
       "GroupIn": {
         "properties": {
@@ -4128,6 +4259,29 @@
         "type": "object",
         "title": "GroupPatch",
         "description": "改项目：只改传了的项；默认设置显式传 null 表示不设默认。"
+      },
+      "GroupSkip": {
+        "properties": {
+          "project_id": {
+            "type": "integer",
+            "title": "Project Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "project_id",
+          "title",
+          "reason"
+        ],
+        "title": "GroupSkip"
       },
       "GroupSuggestion": {
         "properties": {

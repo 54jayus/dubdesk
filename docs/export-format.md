@@ -99,6 +99,38 @@ DubDesk 把一篇文稿的配音结果导出为**交付包**：一个 zip，包�
 
 每段一条或几条：显示原文写法，去掉句末标点；超过 28 字时在句内标点处拆开，按字数在这一段的时间内分配。
 
+## 项目交付包（dubdesk.project-export v1）
+
+一个项目（一部片子的全部文稿）可以整体导出为**项目交付包**：按项目里的顺序，每篇一个目录，目录里就是上文那份完整的单篇交付包；外加把各篇拼起来的整片音频、整片字幕和索引 `project.json`。
+
+- 网页：项目工作台「导出项目交付包」按钮（项目里每篇都全部生成后可用）；旁边的菜单可选整片里篇与篇之间不留空白或空 2 秒，默认空 1 秒。
+- 接口：`POST /api/v1/groups/{id}/export?gap_ms=1000` 下载 zip；有没生成完的文稿时返回 400 并列出是哪几篇。
+- AI 助手（MCP）：`export_group_package` 工具，返回一次性下载地址，规则同 `export_package`；每个项目保留最近 3 个。
+
+```
+<项目名>_项目交付包.zip
+├── project.json      索引（下文）
+├── full.wav          整片音频：各篇的 audio.wav 按顺序拼接，篇与篇之间空 gap 秒
+├── full.srt          整片字幕：各篇字幕按它在整片里的起点平移后合并
+├── 01_片头/          第 1 篇的单篇交付包：manifest.json、audio.wav、subtitles.srt、segments/
+├── 02_什么是ICU/
+└── …
+```
+
+目录名是「序号_标题」，序号至少两位，按篇数补零；标题里文件名不能用的字符（`\ / : * ? " < > |`）会去掉。各篇目录里的时间都从这一篇的 0 秒算起，和单独导出这一篇完全一样。
+
+`project.json`：
+
+| 字段 | 说明 |
+| --- | --- |
+| `format` / `version` | 固定为 `dubdesk.project-export` / `1` |
+| `generator` / `generated_at` | 导出程序版本、导出时间（UTC，ISO 8601） |
+| `project` | `{id, name, description}`：项目编号、名字、简介 |
+| `documents[]` | 每篇一项，按项目里的顺序：`index`（从 1 起）、`id`、`title`、`kind`、`dir`（目录，带结尾 `/`）、`manifest`（这一篇 manifest.json 的路径）、`duration`（秒）、`start` / `end`（在 full.wav 里的起止秒数） |
+| `full` | `{audio, subtitles, sample_rate, channels, gap, duration}`：整片音频和字幕的文件名、采样率、声道数、篇间空白（秒）、总时长（秒） |
+
+把某一篇的片段时间换算到整片：片段在这篇里的 `start` + 这篇在 `documents[]` 里的 `start`。
+
 ## 版本约定
 
 - 只增加字段时 `version` 不变，读取方应**忽略不认识的字段**。

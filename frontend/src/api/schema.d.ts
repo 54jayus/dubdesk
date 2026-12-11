@@ -317,6 +317,48 @@ export interface paths {
         patch: operations["update_group_api_v1_groups__group_id__patch"];
         trace?: never;
     };
+    "/api/v1/groups/{group_id}/generate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Generate Group
+         * @description 项目一键生成：按项目里的顺序，每篇只生成还没生成和改过待重新生成的片段，各建一个任务排队。
+         *     没法生成的文稿跳过并说明原因，不影响其他篇。
+         */
+        post: operations["generate_group_api_v1_groups__group_id__generate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/groups/{group_id}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Export Group
+         * @description 项目交付包：按项目里的顺序，每篇一个交付包目录，外加整片音频、整片字幕和 project.json。
+         *     须每篇都已全部生成；有没生成完的文稿时拒绝并列出是哪几篇。
+         */
+        post: operations["export_group_api_v1_groups__group_id__export_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/groups/{group_id}/order": {
         parameters: {
             query?: never;
@@ -1328,6 +1370,23 @@ export interface components {
              * @default 0
              */
             listen_count?: number;
+            /** Busy Project Ids */
+            busy_project_ids?: number[];
+        };
+        /**
+         * GroupGenerateOut
+         * @description 项目一键生成：按项目里的顺序，给每篇还有没生成或待重新生成片段的文稿各建一个任务。
+         */
+        GroupGenerateOut: {
+            /** Jobs */
+            jobs?: components["schemas"]["JobOut"][];
+            /** Skipped */
+            skipped?: components["schemas"]["GroupSkip"][];
+            /**
+             * Up To Date
+             * @default 0
+             */
+            up_to_date?: number;
         };
         /** GroupIn */
         GroupIn: {
@@ -1406,6 +1465,15 @@ export interface components {
             default_kind?: ("lecture" | "drama") | null;
             /** Default Subject */
             default_subject?: ("general" | "math" | "electrical") | null;
+        };
+        /** GroupSkip */
+        GroupSkip: {
+            /** Project Id */
+            project_id: number;
+            /** Title */
+            title: string;
+            /** Reason */
+            reason: string;
         };
         /**
          * GroupSuggestion
@@ -3067,6 +3135,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GroupOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    generate_group_api_v1_groups__group_id__generate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupGenerateOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_group_api_v1_groups__group_id__export_post: {
+        parameters: {
+            query?: {
+                /** @description 整片音频里篇与篇之间的空白（毫秒） */
+                gap_ms?: number;
+            };
+            header?: never;
+            path: {
+                group_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

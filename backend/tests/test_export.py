@@ -139,3 +139,61 @@ def test_package_without_section_markers(client):
     m = json.loads(zipfile.ZipFile(io.BytesIO(r.content)).read("manifest.json"))
     jsonschema.validate(m, SCHEMA)
     assert m["sections"] == [] and [s["section"] for s in m["segments"]] == [None, None]
+
+
+def test_group_generate_and_package(client):
+    """项目一键生成（只生成没生成和待重新生成的，跳过没法生成的）与项目交付包（每篇一个目录 + 整片）。"""
+    g = client.post("/api/v1/groups", json={"name": "ICU/科普"}).json()
+    gid = g["id"]
+    mk = lambda title, segs, **kw: client.post("/api/v1/projects", json={  # noqa: E731
+        "title": title, "group_id": gid, "segments": [{"text": t} for t in segs], **kw}).json()
+    a = mk("片头", ["重症监护室，也叫ICU。"])
+    b = mk("探视:须知", ["探视时间每天下午三点。", "请勿携带鲜花。"])
+    empty = mk("片尾", [])
+    drama = mk("对话", [], kind="drama")
+    client.put(f"/api/v1/projects/{drama['id']}/segments", json={"segments": [{"text": "你好。", "role_name": "医生"}]})
+
+    assert client.post(f"/api/v1/groups/{gid}/export").json()["detail"].startswith("以下文稿还没全部生成：「片头」")
+
+    r = client.post(f"/api/v1/groups/{gid}/generate")
+    assert r.status_code == 202, r.text
+    out = r.json()
+    assert [j["project_id"] for j in out["jobs"]] == [a["id"], b["id"]]
+    assert {s["title"]: s["reason"] for s in out["skipped"]} == {"片尾": "还没分段", "对话": "角色「医生」还没有音色，请先在角色面板里选择"}
+    for j in out["jobs"]:
+        assert wait_job(client, j["id"])["status"] == "completed"
+    assert client.get(f"/api/v1/groups/{gid}").json()["busy_project_ids"] == []
+    again = client.post(f"/api/v1/groups/{gid}/generate").json()
+    assert again["jobs"] == [] and again["up_to_date"] == 2
+
+    # 只剩生成好的两篇：可以导出
+    client.delete(f"/api/v1/projects/{empty['id']}")
+    client.delete(f"/api/v1/projects/{drama['id']}")
+    client.put(f"/api/v1/groups/{gid}/order", json={"project_ids": [b["id"], a["id"]]})
+    r = client.post(f"/api/v1/groups/{gid}/export?gap_ms=500")
+    assert r.status_code == 200, r.text
+    assert "ICU" in r.headers["content-disposition"]
+    zf = zipfile.ZipFile(io.BytesIO(r.content))
+    names = set(zf.namelist())
+    idx = json.loads(zf.read("project.json"))
+    assert idx["format"] == "dubdesk.project-export" and idx["version"] == 1
+    assert idx["project"]["name"] == "ICU/科普"
+    docs = idx["documents"]
+    assert [(d["title"], d["dir"]) for d in docs] == [("探视:须知", "01_探视须知/"), ("片头", "02_片头/")]
+    for d in docs:  # 每篇目录里就是一份完整的单篇交付包
+        m = json.loads(zf.read(d["manifest"]))
+        jsonschema.validate(m, SCHEMA)
+        assert {f"{d['dir']}audio.wav", f"{d['dir']}subtitles.srt"} <= names
+        assert all(f"{d['dir']}{s['file']}" in names for s in m["segments"])
+        assert abs(d["end"] - d["start"] - m["audio"]["duration"]) < 0.002
+    # 整片：篇与篇之间隔 gap，总长等于 full.wav
+    assert abs(docs[1]["start"] - (docs[0]["end"] + 0.5)) < 0.002 and docs[0]["start"] == 0
+    full = idx["full"]
+    assert full["gap"] == 0.5 and abs(full["duration"] - docs[-1]["end"]) < 0.002
+    with wave.open(io.BytesIO(zf.read("full.wav"))) as w:
+        assert abs(w.getnframes() / w.getframerate() - full["duration"]) < 0.002
+    srt = zf.read("full.srt").decode("utf-8")
+    assert srt.index("探视时间") < srt.index("重症监护室")
+    assert _srt_time(docs[1]["start"]) in srt  # 第二篇的字幕从它在整片里的起点开始
+    assert all(p["exported_at"] for p in client.get(f"/api/v1/groups/{gid}").json()["projects"])
+    assert client.post("/api/v1/groups/999/export").status_code == 404

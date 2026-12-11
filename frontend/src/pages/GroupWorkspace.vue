@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
+import { usePolling } from '../composables'
 import { useRouter } from 'vue-router'
 import { api, errorMessage, type Engine, type GroupDetail, type GroupPatch, type ProjectListItem, type Voice } from '../api/client'
 import { confirmDialog, toast } from '../ui'
@@ -23,6 +24,7 @@ const docs = computed(() => group.value?.projects ?? [])
 const next = computed(() => nextStep(docs.value))
 const pct = computed(() => (group.value?.segment_count ? Math.round(((group.value.done_count ?? 0) / group.value.segment_count) * 100) : 0))
 const voiceName = (id: number | null | undefined) => voices.value.find((v) => v.id === id)?.name ?? '未选择音色'
+const busy = computed(() => new Set(group.value?.busy_project_ids ?? []))
 
 async function load() {
   try {
@@ -31,6 +33,7 @@ async function load() {
     others.value = all.filter((p) => p.group_id !== props.id)
     voices.value = v
     engines.value = e
+    if (busy.value.size) poll.start()
   } catch (e) {
     error.value = errorMessage(e)
   }
@@ -40,6 +43,69 @@ async function refresh() {
     group.value = await api.groups.get(props.id)
   } catch (e) {
     toast(errorMessage(e), 'error')
+  }
+}
+
+// ---- 一键生成、整体导出 ----
+// 待生成的段数：没生成的 + 改过待重新生成的（不含没分段的文稿）
+const todoCount = computed(() =>
+  docs.value.reduce((n, p) => n + (p.segment_count ?? 0) - (p.done_count ?? 0) + (p.stale_count ?? 0), 0),
+)
+const unfinished = computed(() => docs.value.filter((p) => !p.segment_count || (p.done_count ?? 0) < (p.segment_count ?? 0)))
+const generating = ref(false)
+const exporting = ref(false)
+const poll = usePolling(async () => {
+  await refresh()
+  if (!busy.value.size) {
+    poll.stop()
+    toast(group.value?.listen_count ? `生成完了，有 ${group.value.listen_count} 段待试听` : '本项目的生成任务都完成了')
+  }
+}, 1500, { pauseWhenHidden: false })
+
+async function generateAll() {
+  generating.value = true
+  try {
+    const r = await api.groups.generate(props.id)
+    const skipped = r.skipped ?? []
+    const jobs = r.jobs ?? []
+    if (jobs.length) {
+      const segs = jobs.reduce((n, j) => n + j.total, 0)
+      toast(`已开始生成 ${jobs.length} 篇共 ${segs} 段${skipped.length ? `，跳过 ${skipped.length} 篇` : ''}`)
+    }
+    if (skipped.length) {
+      toast(skipped.map((s) => `「${s.title}」：${s.reason}`).join('；'), jobs.length ? 'ok' : 'error', { ms: 8000 })
+    } else if (!jobs.length) {
+      toast('没有需要生成的片段')
+    }
+    await refresh()
+    if (busy.value.size) poll.start()
+  } catch (e) {
+    toast(errorMessage(e), 'error')
+  } finally {
+    generating.value = false
+  }
+}
+
+async function exportAll(gapMs = 1000) {
+  const g = group.value
+  if (!g) return
+  if (g.stale_count) {
+    const ok = await confirmDialog({
+      title: `有 ${g.stale_count} 段改过还没重新生成`,
+      message: '这些片段导出的会是修改之前的旧音频。建议先点「生成全部」更新后再导出。',
+      confirmText: '仍然导出旧音频',
+    })
+    if (!ok) return
+  }
+  exporting.value = true
+  try {
+    await api.groups.export(g.id, g.name, gapMs)
+    toast('项目交付包已开始下载')
+    await refresh()
+  } catch (e) {
+    toast(errorMessage(e), 'error')
+  } finally {
+    exporting.value = false
   }
 }
 
@@ -253,11 +319,39 @@ onMounted(load)
           <div v-if="group.listen_count"><b class="accentc">{{ group.listen_count }}</b><span>段待试听</span></div>
         </div>
         <div class="progress"><div :style="{ width: pct + '%' }" /></div>
+        <div class="actions row">
+          <button
+            type="button"
+            class="btn small"
+            :class="{ primary: todoCount > 0 }"
+            :disabled="generating || busy.size > 0 || todoCount === 0"
+            :title="todoCount ? '按项目里的顺序，每篇只生成还没生成和改过的片段' : '没有需要生成的片段'"
+            @click="generateAll"
+          >{{ busy.size ? `生成中（${busy.size} 篇）…` : generating ? '提交中…' : todoCount ? `生成全部（${todoCount} 段）` : '都已生成' }}</button>
+          <button
+            type="button"
+            class="btn small"
+            :class="{ primary: todoCount === 0 && !unfinished.length }"
+            :disabled="exporting || busy.size > 0 || !docs.length || unfinished.length > 0"
+            :title="unfinished.length ? `还有 ${unfinished.length} 篇没全部生成：${unfinished.slice(0, 5).map((p) => p.title).join('、')}` : '每篇一个交付包目录，外加整片音频、整片字幕和 project.json；整片里篇与篇之间空 1 秒'"
+            @click="exportAll()"
+          >{{ exporting ? '打包中…' : '导出项目交付包' }}</button>
+          <MenuButton
+            class="btn small ghost"
+            aria-label="导出项目交付包的其他选项"
+            :disabled="exporting || busy.size > 0 || !docs.length || unfinished.length > 0"
+            :items="[
+              { label: '整片篇与篇之间不留空白', run: () => void exportAll(0) },
+              { label: '整片篇与篇之间空 2 秒', run: () => void exportAll(2000) },
+            ]"
+          />
+          <span v-if="unfinished.length && docs.length" class="faint small">全部生成后才能导出项目交付包</span>
+        </div>
         <p v-if="next" class="next small">
           下一步：<router-link :to="{ name: 'project', params: { id: next.doc.id } }">{{ next.doc.title }}</router-link>
           <span class="muted"> · {{ next.text }}</span>
         </p>
-        <p v-else-if="docs.length" class="next small ok">本项目的文稿都已生成并听过，可以逐篇导出交付。</p>
+        <p v-else-if="docs.length" class="next small ok">本项目的文稿都已生成并听过，可以导出项目交付包。</p>
       </section>
 
       <div class="layout">
@@ -289,7 +383,8 @@ onMounted(load)
                   </div>
                 </div>
                 <div class="prog">
-                  <span class="small stage" :class="`st-${projectStage(p).stage}`">{{ projectStage(p).text }}</span>
+                  <span v-if="busy.has(p.id)" class="small stage st-listen">生成中…</span>
+                  <span v-else class="small stage" :class="`st-${projectStage(p).stage}`">{{ projectStage(p).text }}</span>
                   <div v-if="p.segment_count" class="progress"><div :style="{ width: Math.round(((p.done_count ?? 0) / p.segment_count) * 100) + '%' }" /></div>
                 </div>
               </router-link>
@@ -363,6 +458,7 @@ onMounted(load)
 .stats span { font-size: 12.5px; color: var(--muted); }
 .warnc { color: var(--warn); }
 .accentc { color: var(--accent); }
+.actions { gap: 6px; }
 .next { margin: 0; }
 .next.ok { color: var(--ok); }
 .layout { display: grid; grid-template-columns: minmax(0, 1fr) 240px; gap: 40px; align-items: start; }

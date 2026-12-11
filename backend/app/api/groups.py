@@ -6,17 +6,34 @@
 from __future__ import annotations
 
 import re
+import shutil
+import tempfile
 from collections import defaultdict
+from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from fastapi.responses import FileResponse
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.core.auth import require_auth
+from app.core.config import get_settings
 from app.core.db import get_session
 from app.engines.registry import get_manager
-from app.models import Project, ProjectGroup, Segment, SegmentAudio, Voice
-from app.schemas import GroupDetail, GroupIn, GroupOrder, GroupOut, GroupPatch, GroupSuggestion, ProjectsMove
+from app.models import Job, Project, ProjectGroup, Segment, SegmentAudio, Voice
+from app.schemas import (
+    GroupDetail,
+    GroupGenerateOut,
+    GroupIn,
+    GroupOrder,
+    GroupOut,
+    GroupPatch,
+    GroupSkip,
+    GroupSuggestion,
+    JobOut,
+    ProjectsMove,
+)
+from app.services import export as export_service
 from app.services import groups as groups_service
 from app.services.roles import rehome_roles, unshare_group_roles
 
@@ -121,6 +138,37 @@ def get_group_detail(group_id: int, session: Session = Depends(get_session)) -> 
     out.projects = [_list_item(session, p) for p in docs]
     out.stale_count = sum(p.stale_count for p in out.projects)
     out.listen_count = sum(p.listen_count for p in out.projects)
+    out.busy_project_ids = sorted(session.scalars(
+        select(Job.project_id).where(Job.project_id.in_([p.id for p in docs]), Job.status.in_(("queued", "running")))
+    ).unique().all())
+    return out
+
+
+def _ordered_docs(session: Session, group_id: int) -> list[Project]:
+    return list(session.scalars(select(Project).where(Project.group_id == group_id).order_by(*groups_service.ORDER)).all())
+
+
+@router.post("/groups/{group_id}/generate", response_model=GroupGenerateOut, status_code=202)
+def generate_group(group_id: int, session: Session = Depends(get_session)) -> GroupGenerateOut:
+    """项目一键生成：按项目里的顺序，每篇只生成还没生成和改过待重新生成的片段，各建一个任务排队。
+    没法生成的文稿跳过并说明原因，不影响其他篇。"""
+    from app.api.projects import _segment_out, _submit  # 延迟导入避免循环
+
+    get_group(session, group_id)
+    out = GroupGenerateOut()
+    for p in _ordered_docs(session, group_id):
+        if not p.segments:
+            out.skipped.append(GroupSkip(project_id=p.id, title=p.title, reason="还没分段"))
+            continue
+        todo = [s.id for s in p.segments if not s.current_audio_id or _segment_out(session, s).audio_stale]
+        if not todo:
+            out.up_to_date += 1
+            continue
+        try:
+            out.jobs.append(JobOut.model_validate(_submit(session, p, todo, False)))
+        except HTTPException as e:
+            session.rollback()
+            out.skipped.append(GroupSkip(project_id=p.id, title=p.title, reason=str(e.detail)))
     return out
 
 
@@ -144,6 +192,49 @@ def update_group(group_id: int, body: GroupPatch, session: Session = Depends(get
     session.commit()
     session.refresh(g)
     return _out(g, _counts(session))
+
+
+def group_export_docs(session: Session, group_id: int) -> tuple[ProjectGroup, list[export_service.GroupDoc]]:
+    """项目交付包要打包的文稿（按项目里的顺序）。有没生成完的文稿时拒绝并列出是哪几篇。"""
+    from app.api.projects import _export_parts  # 延迟导入避免循环
+
+    g = get_group(session, group_id)
+    docs = _ordered_docs(session, group_id)
+    if not docs:
+        raise HTTPException(400, "项目里还没有文稿")
+    unfinished = [p.title for p in docs if not p.segments or any(not s.current_audio_id for s in p.segments)]
+    if unfinished:
+        shown = "、".join(f"「{t}」" for t in unfinished[:10]) + (f" 等 {len(unfinished)} 篇" if len(unfinished) > 10 else "")
+        raise HTTPException(400, f"以下文稿还没全部生成：{shown}")
+    out = []
+    for p in docs:
+        voice = session.get(Voice, p.voice_id) if p.voice_id else None
+        out.append(export_service.GroupDoc(p, _export_parts(session, p), voice.name if voice else None))
+    return g, out
+
+
+def group_package_name(g: ProjectGroup) -> str:
+    return f"{export_service.safe_name(g.name, f'group{g.id}')}_项目交付包"
+
+
+@router.post("/groups/{group_id}/export")
+def export_group(
+    group_id: int,
+    background: BackgroundTasks,
+    gap_ms: int = Query(1000, ge=0, le=10000, description="整片音频里篇与篇之间的空白（毫秒）"),
+    session: Session = Depends(get_session),
+) -> FileResponse:
+    """项目交付包：按项目里的顺序，每篇一个交付包目录，外加整片音频、整片字幕和 project.json。
+    须每篇都已全部生成；有没生成完的文稿时拒绝并列出是哪几篇。"""
+    from app.api.projects import mark_exported  # 延迟导入避免循环
+
+    g, docs = group_export_docs(session, group_id)
+    workdir = Path(tempfile.mkdtemp(dir=get_settings().storage_dir / "tmp"))
+    background.add_task(shutil.rmtree, workdir, True)
+    zpath = export_service.write_group_package(g, docs, workdir, group_package_name(g), gap_ms)
+    for d in docs:
+        mark_exported(session, d.project)
+    return FileResponse(zpath, media_type="application/zip", filename=zpath.name)
 
 
 @router.put("/groups/{group_id}/order", response_model=GroupDetail)

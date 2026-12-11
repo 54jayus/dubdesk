@@ -397,3 +397,35 @@ def test_update_and_delete(client):
     assert client.get(f"/api/v1/projects/{pid}").json()["voice_id"] is None
     err, out = _call(client, "delete_projects", project_ids=[pid], confirm=True)
     assert not err and client.get(f"/api/v1/projects/{pid}").status_code == 404
+
+
+def test_group_generate_and_export_tools(client):
+    """AI 生成整个项目、导出项目交付包（一次性下载地址）。"""
+    import io
+    import zipfile
+
+    from tests.conftest import wait_job
+
+    gid = client.post("/api/v1/groups", json={"name": "ICU科普"}).json()["id"]
+    a = client.post("/api/v1/projects", json={"title": "片头", "group_id": gid, "segments": [{"text": "这里是ICU。"}]}).json()
+    client.post("/api/v1/projects", json={"title": "片尾", "group_id": gid})
+
+    err, out = _call(client, "export_group_package", group_id=gid)
+    assert err and "还没全部生成" in out
+    err, out = _call(client, "generate_group", group_id=gid)
+    assert not err, out
+    assert [(j["project_id"], j["title"]) for j in out["jobs"]] == [(a["id"], "片头")]
+    assert out["skipped"] == [{"project_id": a["id"] + 1, "title": "片尾", "reason": "还没分段"}]
+    wait_job(client, out["jobs"][0]["job_id"])
+    client.delete(f"/api/v1/projects/{a['id'] + 1}")
+
+    err, out = _call(client, "export_group_package", group_id=gid, gap_ms=0)
+    assert not err, out
+    assert out["download_url"].startswith("http://testserver/mcp/exports/g")
+    assert [d["title"] for d in out["documents"]] == ["片头"]
+    r = client.get(out["download_url"].removeprefix("http://testserver"))
+    assert r.status_code == 200 and "ICU" in r.headers["content-disposition"]
+    idx = json.loads(zipfile.ZipFile(io.BytesIO(r.content)).read("project.json"))
+    assert idx["format"] == "dubdesk.project-export" and idx["full"]["gap"] == 0
+    err, out = _call(client, "generate_group", group_id=999)
+    assert err

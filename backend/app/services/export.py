@@ -214,14 +214,90 @@ def build_srt(manifest: dict[str, Any]) -> str:
     return "\n".join(f"{i}\n{_srt_time(a)} --> {_srt_time(b)}\n{text}\n" for i, (a, b, text) in enumerate(cues, 1))
 
 
-def write_package(project: Project, parts: list[Part], voice_name: str | None, workdir: Path, name: str) -> Path:
-    wav = workdir / "audio.wav"
+def _add_package(
+    zf: zipfile.ZipFile, prefix: str, project: Project, parts: list[Part], voice_name: str | None, wav: Path,
+) -> dict[str, Any]:
+    """把一篇的交付包（manifest.json、subtitles.srt、audio.wav、segments/）写进 zip 的 prefix 目录，返回清单。"""
     manifest = build_manifest(project, parts, voice_name, wav)
+    zf.writestr(f"{prefix}manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+    zf.writestr(f"{prefix}subtitles.srt", build_srt(manifest))
+    zf.write(wav, f"{prefix}audio.wav")
+    for part, seg in zip(parts, manifest["segments"], strict=True):
+        zf.write(part.path, f"{prefix}{seg['file']}")
+    return manifest
+
+
+def write_package(project: Project, parts: list[Part], voice_name: str | None, workdir: Path, name: str) -> Path:
     zpath = workdir / f"{name}.zip"
     with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
-        zf.writestr("subtitles.srt", build_srt(manifest))
-        zf.write(wav, "audio.wav")
-        for part, seg in zip(parts, manifest["segments"], strict=True):
-            zf.write(part.path, seg["file"])
+        _add_package(zf, "", project, parts, voice_name, workdir / "audio.wav")
+    return zpath
+
+
+# ---- 项目交付包：项目里每篇一个交付包 + 整片音频和字幕 ------------------------------
+PROJECT_FORMAT = "dubdesk.project-export"
+PROJECT_VERSION = 1
+_UNSAFE = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
+
+
+def safe_name(title: str, fallback: str) -> str:
+    """文件名里不能用的字符去掉；去掉后为空时用 fallback。"""
+    return _UNSAFE.sub("", title).strip().rstrip(".") or fallback
+
+
+def _shifted(manifest: dict[str, Any], offset: float) -> list[dict[str, Any]]:
+    """把一篇的片段时间整体后移 offset 秒（拼进整片时用）。"""
+    out = []
+    for seg in manifest["segments"]:
+        x = {**seg, "start": seg["start"] + offset, "end": seg["end"] + offset}
+        if seg.get("words"):
+            x["words"] = [{**w, "start": w["start"] + offset, "end": w["end"] + offset} for w in seg["words"]]
+        out.append(x)
+    return out
+
+
+@dataclass
+class GroupDoc:
+    project: Project
+    parts: list[Part]
+    voice_name: str | None
+
+
+def write_group_package(
+    group: Any, docs: list[GroupDoc], workdir: Path, name: str, gap_ms: int = 1000,
+) -> Path:
+    """项目交付包：每篇一个目录（内容和单篇交付包完全一样），外加整片音频 full.wav、整片字幕 full.srt
+    和索引 project.json。整片按项目里的顺序拼接，篇与篇之间空 gap_ms 毫秒。格式见 docs/export-format.md。"""
+    width = max(2, len(str(len(docs))))
+    zpath = workdir / f"{name}.zip"
+    entries: list[dict[str, Any]] = []
+    full_segments: list[dict[str, Any]] = []
+    wavs: list[Path] = []
+    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as zf:
+        for n, doc in enumerate(docs, 1):
+            folder = f"{n:0{width}d}_{safe_name(doc.project.title, f'project{doc.project.id}')}/"
+            wav = workdir / f"{n:0{width}d}.wav"
+            manifest = _add_package(zf, folder, doc.project, doc.parts, doc.voice_name, wav)
+            wavs.append(wav)
+            entries.append({"index": n, "id": doc.project.id, "title": doc.project.title, "kind": doc.project.kind,
+                            "dir": folder, "manifest": f"{folder}manifest.json",
+                            "duration": manifest["audio"]["duration"], "manifest_data": manifest})
+        full = processing.concat_timed([(w, gap_ms) for w in wavs], workdir / "full.wav")
+        for entry, (start, end) in zip(entries, full.spans, strict=True):
+            manifest = entry.pop("manifest_data")
+            entry["start"], entry["end"] = round(start, 3), round(end, 3)
+            full_segments.extend(_shifted(manifest, start))
+        zf.write(workdir / "full.wav", "full.wav")
+        zf.writestr("full.srt", build_srt({"segments": full_segments}))
+        index = {
+            "format": PROJECT_FORMAT,
+            "version": PROJECT_VERSION,
+            "generator": f"DubDesk {APP_VERSION}",
+            "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            "project": {"id": group.id, "name": group.name, "description": group.description or ""},
+            "documents": entries,
+            "full": {"audio": "full.wav", "subtitles": "full.srt", "sample_rate": full.sample_rate, "channels": 1,
+                     "gap": round(gap_ms / 1000, 3), "duration": round(full.duration, 3)},
+        }
+        zf.writestr("project.json", json.dumps(index, ensure_ascii=False, indent=2))
     return zpath

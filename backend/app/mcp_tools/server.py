@@ -23,6 +23,7 @@ import shutil
 import tempfile
 import threading
 import time
+import zipfile
 from collections import deque
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -881,6 +882,21 @@ def _register_tools(srv: MCPServer) -> None:
             job = projects_api._submit(s, p, segment_ids, force)
             return {"job_id": job.id, "total": job.total, "status": job.status}
 
+    @srv.tool(title="生成整个项目", annotations=rw)
+    @_logged
+    def generate_group(group_id: Annotated[int, Field(description="项目编号，list_groups 查看")]) -> dict[str, Any]:
+        """按项目里的顺序，给每篇还有没生成或改过待重新生成片段的文稿各提交一个生成任务（只生成这些片段）。
+        没分段、缺音色、正在生成的文稿会跳过并说明原因。用 get_job 查看各任务进度。"""
+        with session_scope() as s:
+            out = groups_api.generate_group(group_id, s)
+            titles = {p.id: p.title for p in s.scalars(select(Project).where(Project.group_id == group_id))}
+            return {
+                "jobs": [{"job_id": j.id, "project_id": j.project_id, "title": titles.get(j.project_id), "total": j.total}
+                         for j in out.jobs],
+                "skipped": [x.model_dump() for x in out.skipped],
+                "up_to_date": out.up_to_date,
+            }
+
     @srv.tool(title="查看任务", annotations=ro)
     @_logged
     def get_job(job_id: int) -> dict[str, Any]:
@@ -960,6 +976,57 @@ def _register_tools(srv: MCPServer) -> None:
         if listen:
             out["needs_listening"] = listen
             out["note"] = f"还有 {len(listen)} 段没人工试听（第 {', '.join(map(str, listen[:20]))} 段），交给用户前请提醒"
+        return out
+
+    @srv.tool(title="导出项目交付包", annotations=rw)
+    @_logged
+    def export_group_package(
+        group_id: Annotated[int, Field(description="项目编号，list_groups 查看")],
+        ctx: Context,
+        gap_ms: Annotated[int, Field(ge=0, le=10000, description="整片音频里篇与篇之间的空白（毫秒）")] = 1000,
+        allow_stale: Annotated[bool, Field(description="有片段改过还没重新生成时仍然导出（会用旧音频）。须先征得用户同意")] = False,
+    ) -> dict[str, Any]:
+        """把整个项目导出为项目交付包：按项目里的顺序每篇一个交付包目录，外加整片音频 full.wav、整片字幕 full.srt
+        和索引 project.json，格式见 docs/export-format.md。须每篇都已全部生成。
+        返回一次性下载地址（24 小时内直接 GET 即可，不需要令牌）、服务端文件路径和各篇时长。每个项目保留最近 3 个。"""
+        with session_scope() as s:
+            g, docs = groups_api.group_export_docs(s, group_id)
+            stale = [d.project.title for d in docs
+                     if any(projects_api._segment_out(s, x.segment).audio_stale for x in d.parts)]
+            if stale and not allow_stale:
+                raise ToolError(
+                    f"{'、'.join(f'「{t}」' for t in stale[:10])}有片段改过还没重新生成，导出的会是旧音频。"
+                    "先用 generate_group 生成；用户同意用旧音频时再传 allow_stale=true")
+            listen = [d.project.title for d in docs
+                      if any(_needs_listening(projects_api._segment_out(s, x.segment)) for x in d.parts)]
+            name = f"g{g.id}_{datetime.now().strftime('%Y%m%d-%H%M%S')}_{secrets.token_hex(16)}.zip"
+            work = Path(tempfile.mkdtemp(dir=_exports_dir().parent / "tmp"))
+            try:
+                zpath = export_service.write_group_package(g, docs, work, "package", gap_ms)
+                dst = _exports_dir() / name
+                shutil.move(str(zpath), dst)
+                with zipfile.ZipFile(dst) as zf:
+                    index = json.loads(zf.read("project.json"))
+            finally:
+                shutil.rmtree(work, ignore_errors=True)
+            _prune_exports(g.id, "g")
+            for d in docs:
+                projects_api.mark_exported(s, d.project)
+        host = (ctx.headers or {}).get("host")
+        out: dict[str, Any] = {
+            "download_url": f"http://{host}{EXPORTS_PATH}/{name}" if host else f"{EXPORTS_PATH}/{name}",
+            "download_note": f"直接 GET 即可（如 curl -o 文件名.zip 地址），{EXPORTS_TTL_HOURS} 小时内有效；也可以把地址发给用户在浏览器里打开",
+            "server_path": str(dst),
+            "size_mb": round(dst.stat().st_size / 1e6, 1),
+            "duration": index["full"]["duration"],
+            "documents": [{"title": d["title"], "dir": d["dir"], "start": d["start"], "end": d["end"]}
+                          for d in index["documents"]],
+        }
+        if stale:
+            out["stale_documents"] = stale
+        if listen:
+            out["needs_listening"] = listen
+            out["note"] = f"{'、'.join(f'「{t}」' for t in listen[:10])}还有片段没人工试听，交给用户前请提醒"
         return out
 
     @srv.tool(title="加入词典", annotations=rw)
@@ -1060,7 +1127,7 @@ def build_mcp() -> tuple[MCPServer, Route]:
 EXPORTS_PATH = "/mcp/exports"
 EXPORTS_KEEP = 3
 EXPORTS_TTL_HOURS = 24
-_EXPORT_NAME_RE = re.compile(r"^p(\d+)_\d{8}-\d{6}_[0-9a-f]{32}\.zip$")
+_EXPORT_NAME_RE = re.compile(r"^([pg])(\d+)_\d{8}-\d{6}_[0-9a-f]{32}\.zip$")
 
 
 def _exports_dir() -> Path:
@@ -1070,8 +1137,9 @@ def _exports_dir() -> Path:
     return d
 
 
-def _prune_exports(project_id: int) -> None:
-    files = sorted(_exports_dir().glob(f"p{project_id}_*.zip"))
+def _prune_exports(owner_id: int, kind: str = "p") -> None:
+    """每篇文稿（p）、每个项目（g）只保留最近几个交付包。"""
+    files = sorted(_exports_dir().glob(f"{kind}{owner_id}_*.zip"))
     for f in files[:-EXPORTS_KEEP]:
         f.unlink(missing_ok=True)
 
@@ -1088,9 +1156,13 @@ def _serve_export(request: Request) -> Response:
     if not ok or not token_cache.get()[0]:  # 关闭 AI 接入后链接也一起失效
         return JSONResponse({"error": "交付包不存在、已过期或已被清理，重新调用 export_package"}, status_code=404)
     with session_scope() as s:
-        p = s.get(Project, int(m.group(1)))
-        title = "".join(c for c in (p.title if p else "") if c not in '\\/:*?"<>|').strip() or "DubDesk"
-    return FileResponse(path, media_type="application/zip", filename=f"{title}_交付包.zip")
+        if m.group(1) == "g":  # 项目交付包
+            g = s.get(ProjectGroup, int(m.group(2)))
+            filename = f"{export_service.safe_name(g.name if g else '', 'DubDesk')}_项目交付包.zip"
+        else:
+            p = s.get(Project, int(m.group(2)))
+            filename = f"{export_service.safe_name(p.title if p else '', 'DubDesk')}_交付包.zip"
+    return FileResponse(path, media_type="application/zip", filename=filename)
 
 
 def exports_route() -> Route:

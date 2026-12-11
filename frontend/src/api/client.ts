@@ -21,6 +21,7 @@ export type ProjectPatch = S['ProjectPatch']
 export type Group = S['GroupOut']
 export type GroupDetail = S['GroupDetail']
 export type GroupPatch = S['GroupPatch']
+export type GroupGenerateOut = S['GroupGenerateOut']
 export type GroupSuggestion = S['GroupSuggestion']
 export type Segment = S['SegmentOut']
 export type Role = S['RoleOut']
@@ -229,6 +230,11 @@ export const api = {
     /** 改简介、默认设置等；只改传了的项 */
     update: (id: number, body: GroupPatch) => req<Group>('PATCH', `/groups/${id}`, body),
     reorder: (id: number, project_ids: number[]) => req<GroupDetail>('PUT', `/groups/${id}/order`, { project_ids }),
+    /** 一键生成：每篇只生成没生成和待重新生成的片段，没法生成的跳过并说明原因 */
+    generate: (id: number) => req<GroupGenerateOut>('POST', `/groups/${id}/generate`),
+    /** 项目交付包：每篇一个交付包目录 + 整片音频、字幕和 project.json；gapMs 是整片里篇与篇之间的空白 */
+    export: (id: number, name: string, gapMs = 1000) =>
+      download('POST', `/groups/${id}/export${q({ gap_ms: gapMs })}`, `${name}_项目交付包.zip`),
     remove: (id: number) => req<void>('DELETE', `/groups/${id}`),
     suggestions: () => req<GroupSuggestion[]>('GET', '/groups/suggestions'),
   },
