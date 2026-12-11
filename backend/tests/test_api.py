@@ -1,5 +1,7 @@
 import re
 
+import pytest
+
 from tests.conftest import TOKEN, make_wav, wait_job
 
 
@@ -298,3 +300,65 @@ def test_project_groups(client):
     assert client.delete(f"/api/v1/groups/{g['id']}").status_code == 204
     assert client.get("/api/v1/groups").json() == []
     assert all(x["group_id"] is None for x in client.get("/api/v1/projects").json())
+
+
+def test_group_workspace(client):
+    """项目工作台：顺序、默认设置、汇总、上一篇/下一篇。"""
+    voice = client.post("/api/v1/voices", json={"name": "解说", "consent_note": "本人授权"}).json()
+    g = client.post("/api/v1/groups", json={"name": "ICU科普"}).json()
+
+    # 默认设置：没指定的项用项目的，指定了的不变
+    r = client.patch(f"/api/v1/groups/{g['id']}", json={
+        "description": " 面向家属的 ICU 介绍动画 ", "default_voice_id": voice["id"], "default_kind": "drama",
+        "default_subject": "general", "default_engine_id": "mock"})
+    assert r.status_code == 200, r.text
+    assert r.json()["description"] == "面向家属的 ICU 介绍动画" and r.json()["default_kind"] == "drama"
+    assert client.patch(f"/api/v1/groups/{g['id']}", json={"default_voice_id": 999}).status_code == 400
+    assert client.patch(f"/api/v1/groups/{g['id']}", json={"default_engine_id": "nope"}).status_code == 400
+    assert client.patch(f"/api/v1/groups/{g['id']}", json={"name": None}).status_code == 400
+
+    a = client.post("/api/v1/projects", json={"title": "片头", "group_id": g["id"]}).json()
+    assert (a["voice_id"], a["kind"], a["engine_id"]) == (voice["id"], "drama", "mock")
+    b = client.post("/api/v1/projects", json={"title": "什么是ICU", "group_id": g["id"], "kind": "lecture"}).json()
+    assert b["kind"] == "lecture" and b["voice_id"] == voice["id"]
+    loose = client.post("/api/v1/projects", json={"title": "散稿"}).json()
+    assert loose["voice_id"] is None and loose["neighbors"] is None and loose["group_name"] is None
+    # 移进来的排在最后
+    client.post("/api/v1/projects/move", json={"project_ids": [loose["id"]], "group_id": g["id"]})
+    detail = client.get(f"/api/v1/groups/{g['id']}").json()
+    assert [p["id"] for p in detail["projects"]] == [a["id"], b["id"], loose["id"]]
+    assert client.get("/api/v1/groups/999").status_code == 404
+    assert client.get("/api/v1/groups/suggestions").status_code == 200  # 不被 /groups/{id} 挡住
+
+    # 上一篇/下一篇
+    mid = client.get(f"/api/v1/projects/{b['id']}").json()
+    assert mid["group_name"] == "ICU科普"
+    assert mid["neighbors"] == {"index": 2, "total": 3, "prev": {"id": a["id"], "title": "片头"},
+                                "next": {"id": loose["id"], "title": "散稿"}}
+
+    # 调整顺序：不改修改时间；列表不完整时拒绝
+    before = {p["id"]: p["updated_at"] for p in detail["projects"]}
+    order = [loose["id"], a["id"], b["id"]]
+    detail = client.put(f"/api/v1/groups/{g['id']}/order", json={"project_ids": order}).json()
+    assert [p["id"] for p in detail["projects"]] == order
+    assert {p["id"]: p["updated_at"] for p in detail["projects"]} == before
+    assert client.put(f"/api/v1/groups/{g['id']}/order", json={"project_ids": order[:2]}).status_code == 409
+    assert client.put(f"/api/v1/groups/{g['id']}/order", json={"project_ids": [*order[:2], order[0]]}).status_code == 409
+    first = client.get(f"/api/v1/projects/{loose['id']}").json()["neighbors"]
+    assert first["index"] == 1 and first["prev"] is None and first["next"]["id"] == a["id"]
+
+    # 汇总：生成后有片段数、已生成数和时长
+    client.put(f"/api/v1/projects/{b['id']}/segments", json={"segments": [{"text": "这里是重症监护室。"}, {"text": "家属请在外等候。"}]})
+    wait_job(client, client.post(f"/api/v1/projects/{b['id']}/generate", json={}).json()["id"])
+    card = next(x for x in client.get("/api/v1/groups").json() if x["id"] == g["id"])
+    assert (card["project_count"], card["segment_count"], card["done_count"]) == (3, 2, 2)
+    assert card["duration"] > 0 and card["updated_at"]
+    detail = client.get(f"/api/v1/groups/{g['id']}").json()
+    doc = next(p for p in detail["projects"] if p["id"] == b["id"])
+    assert doc["duration"] == pytest.approx(card["duration"], abs=0.01)
+    assert detail["duration"] == card["duration"]
+
+    # 移出项目再移回：排到最后
+    client.patch(f"/api/v1/projects/{loose['id']}", json={"group_id": None})
+    client.patch(f"/api/v1/projects/{loose['id']}", json={"group_id": g["id"]})
+    assert [p["id"] for p in client.get(f"/api/v1/groups/{g['id']}").json()["projects"]][-1] == loose["id"]

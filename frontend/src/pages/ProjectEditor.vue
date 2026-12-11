@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { onBeforeRouteLeave } from 'vue-router'
+import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import MenuButton from '../components/MenuButton.vue'
 import RolePanel from '../components/RolePanel.vue'
 import SegmentCard from '../components/SegmentCard.vue'
@@ -578,7 +578,8 @@ function onBeforeUnload(e: BeforeUnloadEvent) {
   e.returnValue = ''
 }
 
-onBeforeRouteLeave(async () => {
+// 离开本页，或在同一项目里切到上一篇/下一篇（同一路由只换编号，走 update 守卫）
+async function confirmLeave() {
   if (!originalDirty.value) return true
   return await confirmDialog({
     title: '原文尚未保存，确定离开？',
@@ -587,7 +588,9 @@ onBeforeRouteLeave(async () => {
     cancelText: '留下保存',
     danger: true,
   })
-})
+}
+onBeforeRouteLeave(confirmLeave)
+onBeforeRouteUpdate(confirmLeave)
 
 onMounted(() => {
   window.addEventListener('keydown', onShortcut)
@@ -606,7 +609,35 @@ onBeforeUnmount(() => {
 
 <template>
   <div v-if="project" class="page editor">
-    <router-link :to="project.group_id ? { name: 'projects', query: { group: project.group_id } } : '/projects'" class="back small">← {{ project.group_id ? '本项目文稿' : '全部文稿' }}</router-link>
+    <nav class="crumbs row small" aria-label="位置">
+      <template v-if="project.group_id">
+        <router-link :to="{ name: 'groups' }" class="back">项目</router-link>
+        <span class="faint" aria-hidden="true">›</span>
+        <router-link :to="{ name: 'group', params: { id: project.group_id } }" class="back group-link">{{ project.group_name }}</router-link>
+        <template v-if="project.neighbors">
+          <span class="faint" aria-hidden="true">›</span>
+          <span class="faint">第 {{ project.neighbors.index }}/{{ project.neighbors.total }} 篇</span>
+        </template>
+      </template>
+      <router-link v-else :to="{ name: 'projects', query: { group: 'none' } }" class="back">← 未归项目的文稿</router-link>
+      <div class="spacer" />
+      <template v-if="project.neighbors && project.neighbors.total > 1">
+        <router-link
+          v-if="project.neighbors.prev"
+          :to="{ name: 'project', params: { id: project.neighbors.prev.id } }"
+          class="btn small ghost sib"
+          :title="`上一篇：${project.neighbors.prev.title}`"
+        >‹ 上一篇</router-link>
+        <span v-else class="btn small ghost sib off" aria-disabled="true">‹ 上一篇</span>
+        <router-link
+          v-if="project.neighbors.next"
+          :to="{ name: 'project', params: { id: project.neighbors.next.id } }"
+          class="btn small ghost sib"
+          :title="`下一篇：${project.neighbors.next.title}`"
+        >下一篇 ›</router-link>
+        <span v-else class="btn small ghost sib off" aria-disabled="true">下一篇 ›</span>
+      </template>
+    </nav>
     <textarea
       ref="titleEl"
       v-model="titleDraft"
@@ -860,6 +891,11 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .back { color: var(--muted); }
+.crumbs { gap: 6px; flex-wrap: nowrap; min-width: 0; }
+.group-link { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40vw; }
+.sib { flex: none; color: var(--muted); }
+.sib:hover { text-decoration: none; color: var(--text); }
+.sib.off { opacity: 0.35; cursor: default; }
 .title { display: block; width: 100%; font-family: var(--font-serif); font-size: 34px; line-height: 1.25; padding: 4px 0; margin: 8px 0 20px; border: none; border-bottom: 1px solid transparent; border-radius: 0; background: transparent; resize: none; overflow: hidden; }
 .title:hover { border-bottom-color: var(--border); }
 .title:focus { border-bottom-color: var(--text); box-shadow: none; }

@@ -19,6 +19,8 @@ export type Project = S['ProjectOut']
 export type ProjectIn = S['ProjectIn']
 export type ProjectPatch = S['ProjectPatch']
 export type Group = S['GroupOut']
+export type GroupDetail = S['GroupDetail']
+export type GroupPatch = S['GroupPatch']
 export type GroupSuggestion = S['GroupSuggestion']
 export type Segment = S['SegmentOut']
 export type Role = S['RoleOut']
@@ -221,7 +223,12 @@ export const api = {
   groups: {
     list: () => req<Group[]>('GET', '/groups'),
     create: (name: string) => req<Group>('POST', '/groups', { name }),
+    /** 项目工作台：项目信息 + 按项目里的顺序排的文稿 + 汇总 */
+    get: (id: number) => req<GroupDetail>('GET', `/groups/${id}`),
     rename: (id: number, name: string) => req<Group>('PATCH', `/groups/${id}`, { name }),
+    /** 改简介、默认设置等；只改传了的项 */
+    update: (id: number, body: GroupPatch) => req<Group>('PATCH', `/groups/${id}`, body),
+    reorder: (id: number, project_ids: number[]) => req<GroupDetail>('PUT', `/groups/${id}/order`, { project_ids }),
     remove: (id: number) => req<void>('DELETE', `/groups/${id}`),
     suggestions: () => req<GroupSuggestion[]>('GET', '/groups/suggestions'),
   },

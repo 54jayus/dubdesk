@@ -138,3 +138,26 @@ test('projectStage orders scripts by what is left to do', () => {
   assert.equal(projectStage(row({})).stage, 'ready')
   assert.equal(projectStage(row({ exported_at: '2026-12-06T00:00:00Z' })).stage, 'exported')
 })
+
+test('groupView: duration format, next step in project order, reorder', async () => {
+  const { fmtDuration, moveItem } = await import('../src/groupView.ts')
+  const { nextStep } = await import('../src/projectStage.ts')
+  assert.equal(fmtDuration(0), '')
+  assert.equal(fmtDuration(null), '')
+  assert.equal(fmtDuration(65.4), '1:05')
+  assert.equal(fmtDuration(3725), '1:02:05')
+
+  const doc = (id: number, extra: Record<string, unknown>) =>
+    ({ id, title: `第${id}篇`, segment_count: 2, done_count: 2, stale_count: 0, listen_count: 0, exported_at: null, ...extra })
+  assert.equal(nextStep([doc(1, {}), doc(2, { exported_at: '2026-01-01' })]), null)
+  const step = nextStep([doc(1, {}), doc(2, { listen_count: 1 }), doc(3, { segment_count: 0, done_count: 0 })])
+  assert.equal(step?.doc.id, 2)
+  assert.equal(step?.text, '还剩 1 段待试听')
+  assert.match(nextStep([doc(3, { segment_count: 0, done_count: 0 })])!.text, /还没分段/)
+
+  const list = ['a', 'b', 'c']
+  assert.deepEqual(moveItem(list, 0, 2), ['b', 'c', 'a'])
+  assert.deepEqual(moveItem(list, 2, 0), ['c', 'a', 'b'])
+  assert.equal(moveItem(list, 1, 1), list)
+  assert.equal(moveItem(list, 0, 3), list)
+})

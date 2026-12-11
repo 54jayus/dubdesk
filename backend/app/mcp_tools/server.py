@@ -472,7 +472,7 @@ def _register_tools(srv: MCPServer) -> None:
         text: Annotated[str, Field(min_length=1, max_length=50000, description="文稿全文")],
         subject: Annotated[Subject, Field(description="内容领域，决定 ∥、Ω 等符号的读法")] = "general",
         mode: Annotated[Mode, Field(description="conservative 逐字保留 / natural 允许口语化")] = "conservative",
-        voice_id: Annotated[int | None, Field(description="音色编号，可用 list_voices 查看；可稍后在网页上选")] = None,
+        voice_id: Annotated[int | None, Field(description="音色编号，可用 list_voices 查看；不填则用项目的默认音色，也可稍后在网页上选")] = None,
         group_id: Annotated[int | None, Field(description="归到哪个项目（list_groups 查看，没有可先 create_group）")] = None,
         kind: Annotated[Kind, Field(description=KIND_DESC)] = "lecture",
     ) -> dict[str, Any]:
@@ -480,8 +480,9 @@ def _register_tools(srv: MCPServer) -> None:
         with session_scope() as s:
             result = preprocess(text, mode, False, get_settings(), load_dictionary(s), subject=subject, kind=kind)
             drafts = [SegmentDraft(**seg.__dict__) for seg in result.segments]
-            body = ProjectIn(title=title, original_text=text, mode=mode, voice_id=voice_id, subject=subject,
-                             group_id=group_id, kind=kind, segments=drafts)
+            # 没给音色时不传：在项目里新建会用项目的默认音色
+            body = ProjectIn(title=title, original_text=text, mode=mode, subject=subject, group_id=group_id, kind=kind,
+                             segments=drafts, **({"voice_id": voice_id} if voice_id is not None else {}))
             out = projects_api.create_project(body, s)
             res: dict[str, Any] = {"id": out.id, "title": out.title, "kind": out.kind, "segment_count": len(out.segments),
                                    "web_path": f"/projects/{out.id}", "warnings": result.warnings}

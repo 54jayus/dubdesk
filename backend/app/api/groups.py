@@ -14,8 +14,10 @@ from sqlalchemy.orm import Session
 
 from app.core.auth import require_auth
 from app.core.db import get_session
-from app.models import Project, ProjectGroup
-from app.schemas import GroupIn, GroupOut, GroupSuggestion, ProjectsMove
+from app.engines.registry import get_manager
+from app.models import Project, ProjectGroup, Segment, SegmentAudio, Voice
+from app.schemas import GroupDetail, GroupIn, GroupOrder, GroupOut, GroupPatch, GroupSuggestion, ProjectsMove
+from app.services import groups as groups_service
 from app.services.roles import rehome_roles, unshare_group_roles
 
 router = APIRouter(tags=["groups"], dependencies=[Depends(require_auth)])
@@ -31,16 +33,30 @@ def get_group(session: Session, group_id: int) -> ProjectGroup:
     return g
 
 
-def _counts(session: Session) -> dict[int, int]:
-    rows = session.execute(
-        select(Project.group_id, func.count()).where(Project.group_id.is_not(None)).group_by(Project.group_id)
-    ).all()
-    return {gid: n for gid, n in rows}
+def _counts(session: Session) -> dict[int, dict]:
+    """每个项目的汇总：篇数、最近修改、片段数、已生成数、已生成部分的总时长。"""
+    stats: dict[int, dict] = defaultdict(lambda: {"project_count": 0, "segment_count": 0, "done_count": 0,
+                                                  "duration": 0.0, "updated_at": None})
+    for gid, n, latest in session.execute(
+        select(Project.group_id, func.count(), func.max(Project.updated_at))
+        .where(Project.group_id.is_not(None)).group_by(Project.group_id)
+    ):
+        stats[gid].update(project_count=n, updated_at=latest)
+    for gid, total, done, dur in session.execute(
+        select(Project.group_id, func.count(Segment.id), func.count(Segment.current_audio_id),
+               func.coalesce(func.sum(SegmentAudio.duration), 0.0))
+        .join(Segment, Segment.project_id == Project.id)
+        .outerjoin(SegmentAudio, SegmentAudio.id == Segment.current_audio_id)
+        .where(Project.group_id.is_not(None)).group_by(Project.group_id)
+    ):
+        stats[gid].update(segment_count=total, done_count=done, duration=round(float(dur), 3))
+    return dict(stats)
 
 
-def _out(g: ProjectGroup, counts: dict[int, int]) -> GroupOut:
+def _out(g: ProjectGroup, counts: dict[int, dict]) -> GroupOut:
     out = GroupOut.model_validate(g)
-    out.project_count = counts.get(g.id, 0)
+    for k, v in counts.get(g.id, {}).items():
+        setattr(out, k, v)
     return out
 
 
@@ -73,13 +89,74 @@ def create_group(body: GroupIn, session: Session = Depends(get_session)) -> Grou
     return _out(create_group_named(session, body.name), {})
 
 
-@router.patch("/groups/{group_id}", response_model=GroupOut)
-def rename_group(group_id: int, body: GroupIn, session: Session = Depends(get_session)) -> GroupOut:
+def title_prefix(title: str) -> str | None:
+    m = _PREFIX_RE.match(title)
+    return m.group(1).strip() if m and m.group(1).strip() else None
+
+
+@router.get("/groups/suggestions", response_model=list[GroupSuggestion])
+def suggestions(session: Session = Depends(get_session)) -> list[GroupSuggestion]:
+    """按标题前缀给未分组的文稿建议项目：同一前缀至少 2 篇才建议；已有同名项目时建议直接归进去。"""
+    by_prefix: dict[str, list[Project]] = defaultdict(list)
+    for p in session.scalars(select(Project).where(Project.group_id.is_(None)).order_by(Project.title)).all():
+        if prefix := title_prefix(p.title):
+            by_prefix[prefix].append(p)
+    existing = {g.name: g.id for g in session.scalars(select(ProjectGroup)).all()}
+    out = [
+        GroupSuggestion(name=name, group_id=existing.get(name), project_ids=[p.id for p in ps], titles=[p.title for p in ps])
+        for name, ps in by_prefix.items()
+        if len(ps) >= 2 or name in existing
+    ]
+    return sorted(out, key=lambda s: (-len(s.project_ids), s.name))
+
+
+@router.get("/groups/{group_id}", response_model=GroupDetail)
+def get_group_detail(group_id: int, session: Session = Depends(get_session)) -> GroupDetail:
+    """项目工作台：项目信息、按项目里的顺序排的文稿（带进度）、汇总。"""
+    from app.api.projects import _list_item  # 文稿 API 不依赖本模块，这里延迟导入避免循环
+
     g = get_group(session, group_id)
-    g.name = _unique_name(session, body.name, exclude=g.id)
+    out = GroupDetail(**_out(g, _counts(session)).model_dump())
+    docs = session.scalars(select(Project).where(Project.group_id == g.id).order_by(*groups_service.ORDER)).all()
+    out.projects = [_list_item(session, p) for p in docs]
+    out.stale_count = sum(p.stale_count for p in out.projects)
+    out.listen_count = sum(p.listen_count for p in out.projects)
+    return out
+
+
+@router.patch("/groups/{group_id}", response_model=GroupOut)
+def update_group(group_id: int, body: GroupPatch, session: Session = Depends(get_session)) -> GroupOut:
+    """改项目名、简介、默认设置；只改传了的项。"""
+    g = get_group(session, group_id)
+    data = body.model_dump(exclude_unset=True)
+    if "name" in data:
+        if data["name"] is None:
+            raise HTTPException(400, "项目名不能为空")
+        data["name"] = _unique_name(session, data["name"], exclude=g.id)
+    if data.get("default_voice_id") is not None and session.get(Voice, data["default_voice_id"]) is None:
+        raise HTTPException(400, "音色不存在")
+    if data.get("default_engine_id") is not None and data["default_engine_id"] not in get_manager().ids():
+        raise HTTPException(400, f"引擎未启用：{data['default_engine_id']}")
+    if "description" in data:
+        data["description"] = (data["description"] or "").strip()
+    for k, v in data.items():
+        setattr(g, k, v)
     session.commit()
     session.refresh(g)
     return _out(g, _counts(session))
+
+
+@router.put("/groups/{group_id}/order", response_model=GroupDetail)
+def reorder(group_id: int, body: GroupOrder, session: Session = Depends(get_session)) -> GroupDetail:
+    """调整项目里文稿的顺序。只是整理，不算修改文稿：updated_at 不变。"""
+    get_group(session, group_id)
+    have = {pid for pid, _t in groups_service.ordered_ids(session, group_id)}
+    if len(body.project_ids) != len(set(body.project_ids)) or set(body.project_ids) != have:
+        raise HTTPException(409, "文稿列表已变化，请刷新后再调整顺序")
+    for n, pid in enumerate(body.project_ids, 1):
+        session.execute(update(Project).where(Project.id == pid).values(position=n, updated_at=Project.updated_at))
+    session.commit()
+    return get_group_detail(group_id, session)
 
 
 @router.delete("/groups/{group_id}", status_code=204)
@@ -100,11 +177,15 @@ def move_projects(session: Session, project_ids: list[int], group_id: int | None
     found = set(session.scalars(select(Project.id).where(Project.id.in_(ids))).all())
     if missing := sorted(ids - found):
         raise HTTPException(404, f"文稿不存在：{', '.join(map(str, missing[:20]))}")
-    for p in session.scalars(select(Project).where(Project.id.in_(ids))).all():
+    pos = groups_service.next_position(session, group_id)
+    for p in session.scalars(select(Project).where(Project.id.in_(ids)).order_by(*groups_service.ORDER)).all():
+        if p.group_id == group_id:
+            continue  # 已经在这个项目里：位置不变
         rehome_roles(session, p, group_id)  # 角色跟着挪，和新项目里的同名角色合并
-    session.execute(
-        update(Project).where(Project.id.in_(ids)).values(group_id=group_id, updated_at=Project.updated_at)
-    )
+        # 移进来的排在最后，保持它们原来的先后
+        session.execute(update(Project).where(Project.id == p.id).values(
+            group_id=group_id, position=pos if group_id is not None else 0, updated_at=Project.updated_at))
+        pos += 1
     session.commit()
     return len(ids)
 
@@ -114,24 +195,3 @@ def move(body: ProjectsMove, session: Session = Depends(get_session)) -> list[Gr
     """批量移动文稿到项目（group_id 为 null 移出项目）。返回移动后的项目列表（篇数已更新）。"""
     move_projects(session, body.project_ids, body.group_id)
     return list_groups(session)
-
-
-def title_prefix(title: str) -> str | None:
-    m = _PREFIX_RE.match(title)
-    return m.group(1).strip() if m and m.group(1).strip() else None
-
-
-@router.get("/groups/suggestions", response_model=list[GroupSuggestion])
-def suggestions(session: Session = Depends(get_session)) -> list[GroupSuggestion]:
-    """按标题前缀给未分组的文稿建议项目：同一前缀至少 2 篇才建议；已有同名项目时建议直接归进去。"""
-    by_prefix: dict[str, list[Project]] = defaultdict(list)
-    for p in session.scalars(select(Project).where(Project.group_id.is_(None)).order_by(Project.title)).all():
-        if prefix := title_prefix(p.title):
-            by_prefix[prefix].append(p)
-    existing = {g.name: g.id for g in session.scalars(select(ProjectGroup)).all()}
-    out = [
-        GroupSuggestion(name=name, group_id=existing.get(name), project_ids=[p.id for p in ps], titles=[p.title for p in ps])
-        for name, ps in by_prefix.items()
-        if len(ps) >= 2 or name in existing
-    ]
-    return sorted(out, key=lambda s: (-len(s.project_ids), s.name))

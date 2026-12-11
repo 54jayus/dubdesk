@@ -28,3 +28,13 @@ export function projectStage(p: Row): { stage: Stage; text: string } {
   if (p.exported_at) return { stage: 'exported', text: '已导出' }
   return { stage: 'ready', text: `${total} 段 · 可导出` }
 }
+
+/** 项目的下一步：按项目里的顺序，第一篇还没做完的文稿（未分段、待生成、待试听）；都做完了为 null */
+export function nextStep<T extends Row & Pick<ProjectListItem, 'id' | 'title'>>(docs: T[]): { doc: T; text: string } | null {
+  for (const doc of docs) {
+    const { stage, text } = projectStage(doc)
+    if (stage === 'empty') return { doc, text: '还没分段，先粘贴原文预处理' }
+    if (stage === 'generate' || stage === 'listen') return { doc, text }
+  }
+  return null
+}

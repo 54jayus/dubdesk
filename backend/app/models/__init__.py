@@ -53,6 +53,14 @@ class ProjectGroup(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(String(100), unique=True)
+    description: Mapped[str] = mapped_column(Text, default="")
+    # 项目默认设置：在项目里新建文稿时，没指定的项用这里的（各篇仍可单独改）
+    default_voice_id: Mapped[int | None] = mapped_column(
+        ForeignKey("voices.id", ondelete="SET NULL"), nullable=True
+    )
+    default_engine_id: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    default_kind: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    default_subject: Mapped[str | None] = mapped_column(String(20), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -92,6 +100,8 @@ class Project(Base):
     group_id: Mapped[int | None] = mapped_column(
         ForeignKey("project_groups.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    # 在项目里的顺序（小的在前，相同时按创建先后）；移进项目时排到最后
+    position: Mapped[int] = mapped_column(Integer, default=0)
     # 文稿类型：lecture 讲课（单人）/ drama 情景剧（按「角色：台词」分角色，每个角色一个音色）
     kind: Mapped[str] = mapped_column(String(10), default="lecture")
     # 学科决定 ∥、Ω 等符号的读法：general / math / electrical

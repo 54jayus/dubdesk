@@ -43,6 +43,7 @@ from app.schemas import (
     emotion_error,
 )
 from app.services import export as export_service
+from app.services import groups as groups_service
 from app.services import roles as roles_service
 from app.services.audio import ffmpeg, processing
 from app.services.dictionary import load_dictionary
@@ -120,6 +121,9 @@ def _list_item(session: Session, p: Project) -> ProjectListItem:
         out = _segment_out(session, seg)
         item.stale_count += out.audio_stale
         item.listen_count += needs_listening(out)
+        if out.current_audio:
+            item.duration += out.current_audio.duration
+    item.duration = round(item.duration, 3)
     return item
 
 
@@ -150,8 +154,9 @@ def _project_out(session: Session, p: Project) -> ProjectOut:
     if p.kind == "drama":  # 「张三：」和（舞台说明）不朗读，不算没覆盖到的原文
         checked = "\n".join(line.text for line in parse_script(checked).lines)
     pages, coverage, inline = source_check(checked, tuple(s.source_text for s in p.segments))
+    group_name, neighbors = groups_service.neighbors(session, p)
     return ProjectOut(
-        **base, original_text=p.original_text, segments=segments, qc_summary=qc, snapshots=snapshots, sections=sections,
+        **base, original_text=p.original_text, group_name=group_name, neighbors=neighbors, segments=segments, qc_summary=qc, snapshots=snapshots, sections=sections,
         roles=_roles_out(session, p),
         source_check=SourceCheck(pages=pages, coverage=coverage, inline_markers=list(inline)),
     )
@@ -216,9 +221,18 @@ def list_projects(
 @router.post("/projects", response_model=ProjectOut, status_code=201)
 def create_project(body: ProjectIn, session: Session = Depends(get_session)) -> ProjectOut:
     _validate_refs(session, body.voice_id, body.engine_id, body.group_id)
+    fields = {"kind": body.kind, "voice_id": body.voice_id, "engine_id": body.engine_id, "subject": body.subject}
+    if body.group_id is not None:  # 没指定的项用项目的默认设置
+        g = session.get(ProjectGroup, body.group_id)
+        for k in fields:
+            default = getattr(g, f"default_{k}", None)
+            if k not in body.model_fields_set and default is not None:
+                fields[k] = default
+        if fields["engine_id"] is not None and fields["engine_id"] not in get_manager().ids():
+            fields["engine_id"] = None  # 项目默认的引擎后来停用了：用系统默认引擎
     p = Project(
-        title=body.title, original_text=body.original_text, mode=body.mode, kind=body.kind,
-        voice_id=body.voice_id, engine_id=body.engine_id, subject=body.subject, group_id=body.group_id,
+        title=body.title, original_text=body.original_text, mode=body.mode, group_id=body.group_id,
+        position=groups_service.next_position(session, body.group_id), **fields,
     )
     session.add(p)
     session.flush()  # 按名字新建角色要用到文稿编号
@@ -238,8 +252,9 @@ def update_project(project_id: int, body: ProjectPatch, session: Session = Depen
     p = _get_project(session, project_id)
     data = body.model_dump(exclude_unset=True)
     _validate_refs(session, data.get("voice_id"), data.get("engine_id"), data.get("group_id"))
-    if "group_id" in data:
+    if "group_id" in data and data["group_id"] != p.group_id:
         roles_service.rehome_roles(session, p, data["group_id"])
+        data["position"] = groups_service.next_position(session, data["group_id"])
     for k, v in data.items():
         setattr(p, k, v)
     session.commit()

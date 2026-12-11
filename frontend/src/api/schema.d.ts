@@ -269,6 +269,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/groups/suggestions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Suggestions
+         * @description 按标题前缀给未分组的文稿建议项目：同一前缀至少 2 篇才建议；已有同名项目时建议直接归进去。
+         */
+        get: operations["suggestions_api_v1_groups_suggestions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/groups/{group_id}": {
         parameters: {
             query?: never;
@@ -276,7 +296,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Get Group Detail
+         * @description 项目工作台：项目信息、按项目里的顺序排的文稿（带进度）、汇总。
+         */
+        get: operations["get_group_detail_api_v1_groups__group_id__get"];
         put?: never;
         post?: never;
         /**
@@ -286,8 +310,31 @@ export interface paths {
         delete: operations["delete_group_api_v1_groups__group_id__delete"];
         options?: never;
         head?: never;
-        /** Rename Group */
-        patch: operations["rename_group_api_v1_groups__group_id__patch"];
+        /**
+         * Update Group
+         * @description 改项目名、简介、默认设置；只改传了的项。
+         */
+        patch: operations["update_group_api_v1_groups__group_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/groups/{group_id}/order": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Reorder
+         * @description 调整项目里文稿的顺序。只是整理，不算修改文稿：updated_at 不变。
+         */
+        put: operations["reorder_api_v1_groups__group_id__order_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/projects/move": {
@@ -304,26 +351,6 @@ export interface paths {
          * @description 批量移动文稿到项目（group_id 为 null 移出项目）。返回移动后的项目列表（篇数已更新）。
          */
         post: operations["move_api_v1_projects_move_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/groups/suggestions": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Suggestions
-         * @description 按标题前缀给未分组的文稿建议项目：同一前缀至少 2 篇才建议；已有同名项目时建议直接归进去。
-         */
-        get: operations["suggestions_api_v1_groups_suggestions_get"];
-        put?: never;
-        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1040,6 +1067,25 @@ export interface components {
             /** Total Gb */
             total_gb: number;
         };
+        /**
+         * DocNeighbors
+         * @description 文稿在所属项目里的位置：第几篇、共几篇、上一篇和下一篇（按项目里的顺序）。
+         */
+        DocNeighbors: {
+            /** Index */
+            index: number;
+            /** Total */
+            total: number;
+            prev?: components["schemas"]["DocRef"] | null;
+            next?: components["schemas"]["DocRef"] | null;
+        };
+        /** DocRef */
+        DocRef: {
+            /** Id */
+            id: number;
+            /** Title */
+            title: string;
+        };
         /** EngineCapabilitiesOut */
         EngineCapabilitiesOut: {
             /** Emotion Control */
@@ -1221,17 +1267,28 @@ export interface components {
              */
             force?: boolean;
         };
-        /** GroupIn */
-        GroupIn: {
-            /** Name */
-            name: string;
-        };
-        /** GroupOut */
-        GroupOut: {
+        /**
+         * GroupDetail
+         * @description 项目工作台：项目信息 + 按顺序排的文稿 + 汇总的进度。
+         */
+        GroupDetail: {
             /** Id */
             id: number;
             /** Name */
             name: string;
+            /**
+             * Description
+             * @default
+             */
+            description?: string;
+            /** Default Voice Id */
+            default_voice_id?: number | null;
+            /** Default Engine Id */
+            default_engine_id?: string | null;
+            /** Default Kind */
+            default_kind?: ("lecture" | "drama") | null;
+            /** Default Subject */
+            default_subject?: ("general" | "math" | "electrical") | null;
             /**
              * Created At
              * Format: date-time
@@ -1242,6 +1299,113 @@ export interface components {
              * @default 0
              */
             project_count?: number;
+            /**
+             * Segment Count
+             * @default 0
+             */
+            segment_count?: number;
+            /**
+             * Done Count
+             * @default 0
+             */
+            done_count?: number;
+            /**
+             * Duration
+             * @default 0
+             */
+            duration?: number;
+            /** Updated At */
+            updated_at?: string | null;
+            /** Projects */
+            projects?: components["schemas"]["ProjectListItem"][];
+            /**
+             * Stale Count
+             * @default 0
+             */
+            stale_count?: number;
+            /**
+             * Listen Count
+             * @default 0
+             */
+            listen_count?: number;
+        };
+        /** GroupIn */
+        GroupIn: {
+            /** Name */
+            name: string;
+        };
+        /**
+         * GroupOrder
+         * @description 项目里文稿的新顺序：须正好是这个项目的全部文稿。
+         */
+        GroupOrder: {
+            /** Project Ids */
+            project_ids: number[];
+        };
+        /** GroupOut */
+        GroupOut: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /**
+             * Description
+             * @default
+             */
+            description?: string;
+            /** Default Voice Id */
+            default_voice_id?: number | null;
+            /** Default Engine Id */
+            default_engine_id?: string | null;
+            /** Default Kind */
+            default_kind?: ("lecture" | "drama") | null;
+            /** Default Subject */
+            default_subject?: ("general" | "math" | "electrical") | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Project Count
+             * @default 0
+             */
+            project_count?: number;
+            /**
+             * Segment Count
+             * @default 0
+             */
+            segment_count?: number;
+            /**
+             * Done Count
+             * @default 0
+             */
+            done_count?: number;
+            /**
+             * Duration
+             * @default 0
+             */
+            duration?: number;
+            /** Updated At */
+            updated_at?: string | null;
+        };
+        /**
+         * GroupPatch
+         * @description 改项目：只改传了的项；默认设置显式传 null 表示不设默认。
+         */
+        GroupPatch: {
+            /** Name */
+            name?: string | null;
+            /** Description */
+            description?: string | null;
+            /** Default Voice Id */
+            default_voice_id?: number | null;
+            /** Default Engine Id */
+            default_engine_id?: string | null;
+            /** Default Kind */
+            default_kind?: ("lecture" | "drama") | null;
+            /** Default Subject */
+            default_subject?: ("general" | "math" | "electrical") | null;
         };
         /**
          * GroupSuggestion
@@ -1552,6 +1716,11 @@ export interface components {
             /** Group Id */
             group_id?: number | null;
             /**
+             * Position
+             * @default 0
+             */
+            position?: number;
+            /**
              * Kind
              * @default lecture
              */
@@ -1593,6 +1762,11 @@ export interface components {
              * @default 0
              */
             listen_count?: number;
+            /**
+             * Duration
+             * @default 0
+             */
+            duration?: number;
         };
         /** ProjectOut */
         ProjectOut: {
@@ -1608,6 +1782,11 @@ export interface components {
             engine_id: string | null;
             /** Group Id */
             group_id?: number | null;
+            /**
+             * Position
+             * @default 0
+             */
+            position?: number;
             /**
              * Kind
              * @default lecture
@@ -1642,6 +1821,9 @@ export interface components {
             exported_at?: string | null;
             /** Original Text */
             original_text: string;
+            /** Group Name */
+            group_name?: string | null;
+            neighbors?: components["schemas"]["DocNeighbors"] | null;
             /** Roles */
             roles?: components["schemas"]["RoleOut"][];
             /** Snapshots */
@@ -2783,6 +2965,57 @@ export interface operations {
             };
         };
     };
+    suggestions_api_v1_groups_suggestions_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupSuggestion"][];
+                };
+            };
+        };
+    };
+    get_group_detail_api_v1_groups__group_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     delete_group_api_v1_groups__group_id__delete: {
         parameters: {
             query?: never;
@@ -2812,7 +3045,7 @@ export interface operations {
             };
         };
     };
-    rename_group_api_v1_groups__group_id__patch: {
+    update_group_api_v1_groups__group_id__patch: {
         parameters: {
             query?: never;
             header?: never;
@@ -2823,7 +3056,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["GroupIn"];
+                "application/json": components["schemas"]["GroupPatch"];
             };
         };
         responses: {
@@ -2834,6 +3067,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GroupOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reorder_api_v1_groups__group_id__order_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GroupOrder"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupDetail"];
                 };
             };
             /** @description Validation Error */
@@ -2876,26 +3144,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    suggestions_api_v1_groups_suggestions_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["GroupSuggestion"][];
                 };
             };
         };

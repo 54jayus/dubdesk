@@ -252,10 +252,11 @@ onMounted(load)
 
 <template>
   <div class="page">
+    <router-link :to="{ name: 'groups' }" class="back small">← 全部项目</router-link>
     <header class="page-head">
       <div>
-        <h1>文稿</h1>
-        <p class="lead">每篇文稿分成若干片段，逐段合成、质检，最后导出整段音频。</p>
+        <h1>全部文稿</h1>
+        <p class="lead">所有项目的文稿都在这里，适合跨项目查找、批量移动。平时进入某个项目工作会更专注。</p>
       </div>
     </header>
 
@@ -345,6 +346,7 @@ onMounted(load)
           @blur="saveName"
         />
         <h2 v-else>{{ currentGroup.name }}</h2>
+        <router-link :to="{ name: 'group', params: { id: currentGroup.id } }" class="small">打开项目 →</router-link>
         <MenuButton
           class="ghost more"
           :aria-label="`项目「${currentGroup.name}」的更多操作`"
@@ -424,6 +426,7 @@ onMounted(load)
 </template>
 
 <style scoped>
+.back { color: var(--muted); display: inline-block; margin-bottom: 10px; }
 .create { display: flex; gap: 10px; margin: 28px 0 32px; }
 .create input { flex: 1; padding: 10px 14px; font-size: 15px; }
 .guide { border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); padding: 20px 0 24px; margin-bottom: 32px; }

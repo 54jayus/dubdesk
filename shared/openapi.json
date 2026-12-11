@@ -783,13 +783,81 @@
         }
       }
     },
+    "/api/v1/groups/suggestions": {
+      "get": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "Suggestions",
+        "description": "按标题前缀给未分组的文稿建议项目：同一前缀至少 2 篇才建议；已有同名项目时建议直接归进去。",
+        "operationId": "suggestions_api_v1_groups_suggestions_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/GroupSuggestion"
+                  },
+                  "type": "array",
+                  "title": "Response Suggestions Api V1 Groups Suggestions Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/groups/{group_id}": {
+      "get": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "Get Group Detail",
+        "description": "项目工作台：项目信息、按项目里的顺序排的文稿（带进度）、汇总。",
+        "operationId": "get_group_detail_api_v1_groups__group_id__get",
+        "parameters": [
+          {
+            "name": "group_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Group Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
       "patch": {
         "tags": [
           "groups"
         ],
-        "summary": "Rename Group",
-        "operationId": "rename_group_api_v1_groups__group_id__patch",
+        "summary": "Update Group",
+        "description": "改项目名、简介、默认设置；只改传了的项。",
+        "operationId": "update_group_api_v1_groups__group_id__patch",
         "parameters": [
           {
             "name": "group_id",
@@ -806,7 +874,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/GroupIn"
+                "$ref": "#/components/schemas/GroupPatch"
               }
             }
           }
@@ -869,6 +937,59 @@
         }
       }
     },
+    "/api/v1/groups/{group_id}/order": {
+      "put": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "Reorder",
+        "description": "调整项目里文稿的顺序。只是整理，不算修改文稿：updated_at 不变。",
+        "operationId": "reorder_api_v1_groups__group_id__order_put",
+        "parameters": [
+          {
+            "name": "group_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Group Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GroupOrder"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/projects/move": {
       "post": {
         "tags": [
@@ -908,32 +1029,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/groups/suggestions": {
-      "get": {
-        "tags": [
-          "groups"
-        ],
-        "summary": "Suggestions",
-        "description": "按标题前缀给未分组的文稿建议项目：同一前缀至少 2 篇才建议；已有同名项目时建议直接归进去。",
-        "operationId": "suggestions_api_v1_groups_suggestions_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/GroupSuggestion"
-                  },
-                  "type": "array",
-                  "title": "Response Suggestions Api V1 Groups Suggestions Get"
                 }
               }
             }
@@ -3004,6 +3099,63 @@
         ],
         "title": "DiskStatus"
       },
+      "DocNeighbors": {
+        "properties": {
+          "index": {
+            "type": "integer",
+            "title": "Index"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "prev": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "next": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "index",
+          "total"
+        ],
+        "title": "DocNeighbors",
+        "description": "文稿在所属项目里的位置：第几篇、共几篇、上一篇和下一篇（按项目里的顺序）。"
+      },
+      "DocRef": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title"
+        ],
+        "title": "DocRef"
+      },
       "EngineCapabilitiesOut": {
         "properties": {
           "emotion_control": {
@@ -3612,6 +3764,138 @@
         "type": "object",
         "title": "GenerateIn"
       },
+      "GroupDetail": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "default": ""
+          },
+          "default_voice_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Voice Id"
+          },
+          "default_engine_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Engine Id"
+          },
+          "default_kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "lecture",
+                  "drama"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Kind"
+          },
+          "default_subject": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "general",
+                  "math",
+                  "electrical"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Subject"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "project_count": {
+            "type": "integer",
+            "title": "Project Count",
+            "default": 0
+          },
+          "segment_count": {
+            "type": "integer",
+            "title": "Segment Count",
+            "default": 0
+          },
+          "done_count": {
+            "type": "integer",
+            "title": "Done Count",
+            "default": 0
+          },
+          "duration": {
+            "type": "number",
+            "title": "Duration",
+            "default": 0.0
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          },
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectListItem"
+            },
+            "type": "array",
+            "title": "Projects"
+          },
+          "stale_count": {
+            "type": "integer",
+            "title": "Stale Count",
+            "default": 0
+          },
+          "listen_count": {
+            "type": "integer",
+            "title": "Listen Count",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "created_at"
+        ],
+        "title": "GroupDetail",
+        "description": "项目工作台：项目信息 + 按顺序排的文稿 + 汇总的进度。"
+      },
       "GroupIn": {
         "properties": {
           "name": {
@@ -3627,6 +3911,25 @@
         ],
         "title": "GroupIn"
       },
+      "GroupOrder": {
+        "properties": {
+          "project_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Project Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "project_ids"
+        ],
+        "title": "GroupOrder",
+        "description": "项目里文稿的新顺序：须正好是这个项目的全部文稿。"
+      },
       "GroupOut": {
         "properties": {
           "id": {
@@ -3637,6 +3940,64 @@
             "type": "string",
             "title": "Name"
           },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "default": ""
+          },
+          "default_voice_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Voice Id"
+          },
+          "default_engine_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Engine Id"
+          },
+          "default_kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "lecture",
+                  "drama"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Kind"
+          },
+          "default_subject": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "general",
+                  "math",
+                  "electrical"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Subject"
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -3646,6 +4007,33 @@
             "type": "integer",
             "title": "Project Count",
             "default": 0
+          },
+          "segment_count": {
+            "type": "integer",
+            "title": "Segment Count",
+            "default": 0
+          },
+          "done_count": {
+            "type": "integer",
+            "title": "Done Count",
+            "default": 0
+          },
+          "duration": {
+            "type": "number",
+            "title": "Duration",
+            "default": 0.0
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
           }
         },
         "type": "object",
@@ -3655,6 +4043,91 @@
           "created_at"
         ],
         "title": "GroupOut"
+      },
+      "GroupPatch": {
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "default_voice_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Voice Id"
+          },
+          "default_engine_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Engine Id"
+          },
+          "default_kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "lecture",
+                  "drama"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Kind"
+          },
+          "default_subject": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "general",
+                  "math",
+                  "electrical"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Subject"
+          }
+        },
+        "type": "object",
+        "title": "GroupPatch",
+        "description": "改项目：只改传了的项；默认设置显式传 null 表示不设默认。"
       },
       "GroupSuggestion": {
         "properties": {
@@ -4440,6 +4913,11 @@
             ],
             "title": "Group Id"
           },
+          "position": {
+            "type": "integer",
+            "title": "Position",
+            "default": 0
+          },
           "kind": {
             "type": "string",
             "title": "Kind",
@@ -4491,6 +4969,11 @@
             "type": "integer",
             "title": "Listen Count",
             "default": 0
+          },
+          "duration": {
+            "type": "number",
+            "title": "Duration",
+            "default": 0.0
           }
         },
         "type": "object",
@@ -4553,6 +5036,11 @@
             ],
             "title": "Group Id"
           },
+          "position": {
+            "type": "integer",
+            "title": "Position",
+            "default": 0
+          },
           "kind": {
             "type": "string",
             "title": "Kind",
@@ -4598,6 +5086,27 @@
           "original_text": {
             "type": "string",
             "title": "Original Text"
+          },
+          "group_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group Name"
+          },
+          "neighbors": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocNeighbors"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "roles": {
             "items": {

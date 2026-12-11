@@ -5,8 +5,10 @@ import { api } from './api/client'
 export const router = createRouter({
   history: createWebHashHistory(),
   routes: [
-    { path: '/', redirect: '/projects' },
+    { path: '/', redirect: '/groups' },
     { path: '/login', name: 'login', component: () => import('./pages/LoginPage.vue') },
+    { path: '/groups', name: 'groups', component: () => import('./pages/GroupsPage.vue') },
+    { path: '/groups/:id', name: 'group', component: () => import('./pages/GroupWorkspace.vue'), props: (r) => ({ id: Number(r.params.id) }) },
     { path: '/projects', name: 'projects', component: () => import('./pages/ProjectsPage.vue') },
     { path: '/projects/:id', name: 'project', component: () => import('./pages/ProjectEditor.vue'), props: (r) => ({ id: Number(r.params.id) }) },
     { path: '/voices', name: 'voices', component: () => import('./pages/VoicesPage.vue') },
@@ -18,8 +20,8 @@ export const router = createRouter({
 })
 
 export function safeNextPath(raw: unknown): string {
-  if (typeof raw !== 'string') return '/projects'
-  if (!raw.startsWith('/') || raw.startsWith('//') || raw.startsWith('/login')) return '/projects'
+  if (typeof raw !== 'string') return '/groups'
+  if (!raw.startsWith('/') || raw.startsWith('//') || raw.startsWith('/login')) return '/groups'
   return raw
 }
 

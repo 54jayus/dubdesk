@@ -388,6 +388,7 @@ class ProjectSummary(ORM):
     voice_id: int | None
     engine_id: str | None
     group_id: int | None = None
+    position: int = 0
     kind: str = "lecture"
     subject: str = "general"
     created_at: datetime
@@ -402,6 +403,7 @@ class ProjectListItem(ProjectSummary):
 
     stale_count: int = 0  # 改过、待重新生成
     listen_count: int = 0  # 需要试听（与网页「只看需要试听的」一致）
+    duration: float = 0.0  # 已生成片段的总时长（秒），不含停顿
 
 
 # ---- 项目（文稿分组） --------------------------------------------------------
@@ -409,11 +411,46 @@ class GroupIn(BaseModel):
     name: str = Field(min_length=1, max_length=100)
 
 
+class GroupPatch(BaseModel):
+    """改项目：只改传了的项；默认设置显式传 null 表示不设默认。"""
+
+    name: str | None = Field(None, min_length=1, max_length=100)
+    description: str | None = Field(None, max_length=2000)
+    default_voice_id: int | None = None
+    default_engine_id: str | None = None
+    default_kind: Kind | None = None
+    default_subject: Subject | None = None
+
+
 class GroupOut(ORM):
     id: int
     name: str
+    description: str = ""
+    default_voice_id: int | None = None
+    default_engine_id: str | None = None
+    default_kind: Kind | None = None
+    default_subject: Subject | None = None
     created_at: datetime
     project_count: int = 0
+    # 汇总，项目卡片用：片段数、已生成数、已生成部分的总时长（秒）、最近一次修改文稿的时间
+    segment_count: int = 0
+    done_count: int = 0
+    duration: float = 0.0
+    updated_at: datetime | None = None
+
+
+class GroupDetail(GroupOut):
+    """项目工作台：项目信息 + 按顺序排的文稿 + 汇总的进度。"""
+
+    projects: list[ProjectListItem] = Field(default_factory=list)
+    stale_count: int = 0
+    listen_count: int = 0
+
+
+class GroupOrder(BaseModel):
+    """项目里文稿的新顺序：须正好是这个项目的全部文稿。"""
+
+    project_ids: list[int] = Field(min_length=1, max_length=1000)
 
 
 class ProjectsMove(BaseModel):
@@ -471,8 +508,24 @@ class RolePatch(BaseModel):
     voice_id: int | None = None  # 显式传 null 清除音色
 
 
+class DocRef(BaseModel):
+    id: int
+    title: str
+
+
+class DocNeighbors(BaseModel):
+    """文稿在所属项目里的位置：第几篇、共几篇、上一篇和下一篇（按项目里的顺序）。"""
+
+    index: int
+    total: int
+    prev: DocRef | None = None
+    next: DocRef | None = None
+
+
 class ProjectOut(ProjectSummary):
     original_text: str
+    group_name: str | None = None
+    neighbors: DocNeighbors | None = None  # 不在项目里时为空
     roles: list[RoleOut] = Field(default_factory=list)
     snapshots: list[SnapshotInfo] = Field(default_factory=list)
     qc_summary: QCSummary = Field(default_factory=QCSummary)

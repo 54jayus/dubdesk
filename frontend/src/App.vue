@@ -20,7 +20,7 @@ const defaultEngine = computed(() => status.value?.engines.find((e) => e.is_defa
 const bare = computed(() => !ready.value || route.name === 'login')
 
 const NAV = [
-  { to: '/projects', label: '文稿', match: ['projects', 'project'] },
+  { to: '/groups', label: '项目', match: ['groups', 'group', 'projects', 'project'] },
   { to: '/voices', label: '音色', match: ['voices'] },
   { to: '/dictionary', label: '发音词典', match: ['dictionary'] },
   { to: '/settings', label: '设置', match: ['settings'] },
@@ -106,7 +106,7 @@ onBeforeUnmount(() => {
   <div v-if="!bare" class="shell">
     <aside ref="sidebarEl" class="sidebar">
       <div class="brand-wrap">
-        <router-link to="/projects" class="brand">DubDesk</router-link>
+        <router-link to="/groups" class="brand">DubDesk</router-link>
         <div class="tagline">AI 配音工作台</div>
       </div>
 
@@ -158,7 +158,7 @@ onBeforeUnmount(() => {
     </aside>
     <main id="main" class="main">
       <router-view v-slot="{ Component, route: r }">
-        <Transition name="page" mode="out-in"><component :is="Component" :key="r.name === 'project' ? r.fullPath : r.name" /></Transition>
+        <Transition name="page" mode="out-in"><component :is="Component" :key="r.name === 'project' || r.name === 'group' ? r.fullPath : r.name" /></Transition>
       </router-view>
     </main>
   </div>

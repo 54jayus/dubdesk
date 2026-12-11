@@ -297,7 +297,11 @@ class TTSEngine(ABC):
 | POST | /api/v1/voices/{id}/references | 上传参考片段 |
 | DELETE | /api/v1/voices/{id}/references/{ref_id} | 删除参考片段 |
 | POST | /api/v1/text/preprocess | 文本预处理（不落库，返回片段草稿） |
-| GET/POST | /api/v1/projects | 文稿列表 / 创建 |
+| GET/POST | /api/v1/groups | 项目列表（带篇数、片段数、已生成数、已生成时长、最近修改）/ 新建 |
+| GET/PATCH/DELETE | /api/v1/groups/{id} | 项目工作台（按顺序的文稿 + 汇总）/ 改名、简介、默认设置 / 删除（文稿保留） |
+| PUT | /api/v1/groups/{id}/order | 调整项目里文稿的顺序（须是该项目的全部文稿） |
+| POST | /api/v1/projects/move | 批量移进、移出项目（移进的排在最后） |
+| GET/POST | /api/v1/projects | 文稿列表 / 创建（在项目里新建时，没指定的类型、音色、引擎、领域用项目默认） |
 | GET/PATCH/DELETE | /api/v1/projects/{id} | 文稿详情（含片段）/ 修改 / 删除 |
 | PUT | /api/v1/projects/{id}/segments | 整体替换片段列表 |
 | PATCH | /api/v1/segments/{id} | 修改单个片段 |
@@ -321,7 +325,8 @@ class TTSEngine(ABC):
 | --- | --- |
 | voices | id, name, description, engine_id, default_speed, consent_note, created_at |
 | voice_references | id, voice_id, audio_path, transcript, style, duration, sample_rate, is_default |
-| projects | id, title, original_text, mode, voice_id, engine_id, created_at, updated_at |
+| project_groups | id, name, description, default_voice_id, default_engine_id, default_kind, default_subject, created_at |
+| projects | id, title, original_text, mode, voice_id, engine_id, group_id, position（项目里的顺序）, kind, subject, created_at, updated_at |
 | segments | id, project_id, idx, text, source_text, style, emotion, speed, pause_after_ms, pronunciations(JSON), warnings(JSON), status, current_audio_id |
 | segment_audios | id, segment_id, cache_key, engine_id, engine_version, reference_id, seed, raw_path, processed_path, duration, created_at |
 | jobs | id, project_id, status, total, done, failed, error, created_at, finished_at |
