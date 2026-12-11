@@ -18,7 +18,7 @@ log = logging.getLogger(__name__)
 def run_checks(text: str, audio: np.ndarray, sr: int, wav_path: Path) -> tuple[dict[str, Any], list[str]]:
     """返回 (质检结果, 音频提示)。
 
-    status：pass 通过 / minor 有细小差异 / fail 未通过 / unchecked 未做 ASR 回检
+    status：pass 通过 / minor 单字差异（多字、漏字、非同音替换）/ fail 未通过 / unchecked 未做 ASR 回检
     """
     warnings, severe = audio_check(text, audio, sr)
     result: dict[str, Any] = {"audio_ok": not severe, "asr": None}

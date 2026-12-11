@@ -4856,6 +4856,29 @@
         "type": "object",
         "title": "QCSummary"
       },
+      "Reading": {
+        "properties": {
+          "word": {
+            "type": "string",
+            "maxLength": 50,
+            "minLength": 1,
+            "title": "Word"
+          },
+          "reading": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Reading"
+          }
+        },
+        "type": "object",
+        "required": [
+          "word",
+          "reading"
+        ],
+        "title": "Reading",
+        "description": "片段级读法替换：朗读时把 word 换成 reading，字幕仍显示 word。"
+      },
       "RiskHint": {
         "properties": {
           "kind": {
@@ -5229,6 +5252,13 @@
             "type": "array",
             "title": "Pronunciations"
           },
+          "readings": {
+            "items": {
+              "$ref": "#/components/schemas/Reading"
+            },
+            "type": "array",
+            "title": "Readings"
+          },
           "warnings": {
             "items": {
               "type": "string"
@@ -5334,6 +5364,13 @@
             },
             "type": "array",
             "title": "Pronunciations"
+          },
+          "readings": {
+            "items": {
+              "$ref": "#/components/schemas/Reading"
+            },
+            "type": "array",
+            "title": "Readings"
           },
           "warnings": {
             "items": {
@@ -5573,6 +5610,20 @@
               }
             ],
             "title": "Pronunciations"
+          },
+          "readings": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Reading"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Readings"
           },
           "qc_ack": {
             "anyOf": [

@@ -87,6 +87,8 @@ def test_package(client):
     assert all(s["file"] in names for s in segs)
     assert [s["section"] for s in segs] == [1, 1, 2, 3, 3]
     assert segs[3]["text"] == "IBQ约等于Vcc除以Rb。" and segs[3]["spoken_text"] == project["segments"][3]["text"]
+    detail = segs[3]["qc_detail"]  # 质检详情：测试环境没有 ASR
+    assert detail["asr"] is None and detail["attempts"] == 1 and isinstance(detail["warnings"], list)
     # 时间：段与段之间正好隔开 pause_after，最后一段没有停顿、结束在音频末尾
     for a, b in zip(segs, segs[1:], strict=False):
         assert a["end"] > a["start"] and abs(b["start"] - (a["end"] + a["pause_after"])) < 0.002

@@ -48,8 +48,13 @@ notes：提醒人工校对的事项（读音拿不准、公式有歧义），没
 - 不要凭印象断言读音。认为提示或系统读法不对时，写进 notes 并给出依据（《现代汉语词典》、教材、行业标准）；
   说不出依据就只写「读音待人工确认」，不要锁定。
 - set_segments 里有误的读音标注不会拒绝整批写入，只跳过并在 skipped_pronunciations 里列出；需要时用 update_segment 单独修正，不要重发全部分段。
-- 锁定了没有提示的位置，会在 unhinted_locks 里列出，并标为需要试听；没有可靠依据的锁定请清除。
-- 不要锁轻声（拼音带 5，「的」以外）：模型按上下文自然会读轻，锁定反而读怪（试用中「左边的」锁成 bian5 de5 后声调怪异）。
+- 没有提示的位置默认不采用锁定（服务端规则，列在 skipped_pronunciations 里）：试用中「为了」「都有」「转回」「更好」
+  这类锁定都让声调变怪。确有依据才带 confirm_unhinted=true 重新提交，会在 unhinted_locks 里列出并标为需要试听。
+- 不要锁轻声（拼音带 5，「的、地、得」以外）：服务端一律不采用。模型按上下文自然会读轻，锁定反而读怪
+  （「为了」锁成 wei4 le5 读成「胃蕾」，「左边的」锁成 bian5 de5 后声调怪异）。
+- 生僻词（模型不认识，锁拼音也读崩，如「谵妄」）：不要改原文，用这一段的 readings 换成常用的同音字
+  [{"word": "谵妄", "reading": "沾旺"}]，字幕和导出的 text 仍是「谵妄」，合成和 ASR 回检按「沾旺」。
+  可以先用 preview_reading(readings=…) 看效果；全文反复出现的词改用 dictionary_add(kind=reading)。
 - set_segments 的返回已包含写入后的每段朗读文本、读音标注和提示（segments），不需要再 get_project 核对。""",
     "drama": """# 情景剧（kind=drama）
 - 新建时 create_project(kind="drama")，已有文稿用 update_project(kind="drama")。原文里「张三：台词」「李四（小声）：台词」会自动识别成角色。
@@ -64,7 +69,9 @@ notes：提醒人工校对的事项（读音拿不准、公式有歧义），没
 - 多音字默认由 TTS 模型按上下文判断，常见词基本正确。
 - 片段级标注（set_segments / update_segment 的 pronunciations）：只影响这一段。
 - 发音词典（dictionary_add）：对所有文稿生效，只收反复出现、模型又容易读错的词（专业术语、人名地名、行业读法），并在 note 里写明出处。
-- 读法替换（kind=reading）：整词换一种写法朗读，如 HOLD → hold、DAC0832 的特殊读法。
+- 读法替换（kind=reading）：整词换一种写法朗读，如 HOLD → hold、DAC0832 的特殊读法，
+  也用于模型不认识的生僻词换成同音常用字（谵妄 → 沾旺）。只在一段里出现的用片段的 readings（set_segments / update_segment），
+  不进全局词典。原文（字幕、导出的 text）不变。
 - 字母缩写反复多读、漏读（自动重试几次都不通过，如「DIAC 的」C 读两遍）：加读法替换，字母用连字符连接（DIAC → D-I-A-C），
   语速接近逐个念字母；用顿号（D、I、A、C）也能读对，但每个字母后会停顿，偏慢。只给出过问题的词加，
   能读对的缩写不要加：连字符会让个别组合连读（PNPN 读成近似「偏偏」）。改措辞（加「这个器件」）不解决问题。
@@ -74,12 +81,16 @@ notes：提醒人工校对的事项（读音拿不准、公式有歧义），没
     "review": """# 质检与试听
 get_project 返回每段的 qc_state：pass 通过 / retried 重试后通过 / review 待确认 / confirmed 已人工确认 / unchecked 未回检（未启用 ASR）。
 review 的片段带 asr（识别出的文字、差异），可据此判断是漏字、多字还是读错，再用 update_segment 改写原文或标注读音后重新 generate。
+asr.status 为 minor 是单字差异：同音字已被过滤，剩下的多字、漏字、非同音替换（门外 → 门卫）都是真错，会自动重试，
+重试后仍在就是 review，不要当作通过。差异里 ignored=true 的是多出的「啊、嗯」等填充音，不计入。
+生僻词读错（谵 → 奇）用 readings 换同音字，不要改原文；中文紧接字母缩写时吞字（「送进ICU」），可改写成「送进了ICU」。
 字母串的差异先让用户试听确认：ASR 对逐个念的字母不准（会把 D 听成「地」），差异不一定是真错。
 ASR 查不出声调错误，hints 里的多音字提示需要人工试听确认。
 片段带 audio_stale 表示改过还没重新生成，先 generate 再导出。
 
 # 导出（export_package）
 全部片段生成后可导出交付包：整篇音频 audio.wav + 按页时间轴 manifest.json + 字幕 subtitles.srt + 分段音频（格式见 DubDesk 仓库 docs/export-format.md）。
+manifest 每段的 qc_detail 带 ASR 识别结果、差异（位置相对 spoken_text）、提示和读音标注，下游可据此自动拦截可疑的句子。
 返回 download_url（一次性链接，24 小时内直接 GET，不需要令牌，如 curl -o 标题_交付包.zip 地址；也可以发给用户在浏览器里打开）和服务端路径 server_path（与 DubDesk 同一台电脑时可直接读）。
 返回里有 needs_listening 时，说明还有片段没人工试听，交给用户前要提醒；有改过没重新生成的片段时会拒绝导出，用户同意用旧音频才传 allow_stale=true。""",
 }

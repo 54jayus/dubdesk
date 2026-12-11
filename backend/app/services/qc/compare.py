@@ -3,6 +3,10 @@
 比较前双方都转成不带声调的拼音，过滤同音字和写法差异：
 「U B E」与「UBE」、「二」与「2」、「欧」与「殴」都算一致。
 声调和多音字 ASR 查不出来，交给第 3 层风险提示。
+
+因为同音字已被过滤，剩下的单字差异（多字、漏字、非同音替换，如「门外」听成「门卫」）都是真错，
+结论是 minor：照样自动重试，重试后仍在就交给人工确认，不放行。只有多出的「啊、呃、嗯」这类
+填充音不计入（ASR 常把气口听成它们），差异里标 ignored。
 """
 
 from __future__ import annotations
@@ -13,6 +17,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.services.text.numbers import number_to_cn
+
+# 多出来时不算错的填充音（按读音，ASR 也会写成同音字）
+_FILLER_SOUNDS = {"a", "e", "en", "ng", "o", "ei"}
 
 _TOKEN_RE = re.compile(r"[一-鿿]|[A-Za-z]|\d+(?:\.\d+)?")
 
@@ -74,12 +81,16 @@ def compare(expected: str, heard: str) -> Comparison:
     for op, i1, i2, j1, j2 in matcher.get_opcodes():
         if op == "equal":
             continue
-        errors += max(i2 - i1, j2 - j1)
         start = exp[i1].start if i1 < len(exp) else len(expected)
         end = exp[i2 - 1].end if i2 > i1 else start
         heard_text = heard[got[j1].start:got[j2 - 1].end] if j2 > j1 else ""
         kind = {"delete": "missing", "insert": "extra", "replace": "changed"}[op]
+        if kind == "extra" and all(t.sound in _FILLER_SOUNDS and not heard[t.start].isascii() for t in got[j1:j2]):
+            diffs.append({"type": kind, "start": start, "end": end, "expected": "", "heard": heard_text,
+                          "ignored": True})
+            continue
         letters = any(t.sound.isascii() and len(t.sound) == 1 for t in exp[i1:i2] + got[j1:j2])
+        errors += max(i2 - i1, j2 - j1)
         if max(i2 - i1, j2 - j1) >= 2 or letters:
             severe = True
         diffs.append({
@@ -87,7 +98,7 @@ def compare(expected: str, heard: str) -> Comparison:
             "expected": expected[start:end], "heard": heard_text,
         })
     rate = errors / len(exp)
-    if not diffs:
+    if not errors:
         status = "pass"
     elif severe or rate > 0.1:
         status = "fail"

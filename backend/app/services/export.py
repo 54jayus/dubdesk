@@ -15,8 +15,9 @@ from pathlib import Path
 from typing import Any
 
 from app.core.config import APP_VERSION
-from app.models import Project, Segment
+from app.models import Project, Segment, SegmentAudio
 from app.services.audio import processing
+from app.services.qc.risk import risk_hints
 from app.services.text.sections import assign_sections
 
 FORMAT = "dubdesk.export"
@@ -31,6 +32,24 @@ class Part:
     qc_state: str | None = None  # 片段的质检结论：pass / retried / review / confirmed / unchecked
     speaker: str | None = None  # 情景剧的角色名，旁白为 None
     speaker_voice: dict[str, Any] | None = None  # 角色的音色 {id, name}
+    qc_detail: dict[str, Any] | None = None  # 质检详情，见 qc_detail()
+
+
+def qc_detail(seg: Segment, audio: SegmentAudio) -> dict[str, Any]:
+    """清单里每段的质检详情，下游可据此自动拦截可疑的句子。diffs 的 start/end 是 spoken_text 里的字符位置。"""
+    qc = audio.qc or {}
+    asr = qc.get("asr")
+    return {
+        "asr": {"heard": asr.get("text", ""), "status": asr.get("status"), "error_rate": asr.get("error_rate"),
+                "diffs": asr.get("diffs") or []} if asr else None,
+        "audio_ok": qc.get("audio_ok", True),
+        "attempts": qc.get("attempts", 1),
+        "warnings": list(dict.fromkeys([*(audio.warnings or []), *(seg.warnings or [])])),
+        "hints": [{"kind": h["kind"], "text": h["text"], "note": h["note"]}
+                  for h in risk_hints(seg.text, seg.pronunciations)],
+        "pronunciations": list(seg.pronunciations or []),
+        "readings": list(seg.readings or []),
+    }
 
 
 def build_manifest(project: Project, parts: list[Part], voice_name: str | None, out_wav: Path | None) -> dict[str, Any]:
@@ -53,6 +72,7 @@ def build_manifest(project: Project, parts: list[Part], voice_name: str | None, 
             "section": sec,
             "file": f"segments/{n:03d}.wav",
             "qc": part.qc_state,
+            "qc_detail": part.qc_detail,
         })
     out_sections = []
     for s in sections:

@@ -52,6 +52,7 @@ from app.schemas import (
     ProjectIn,
     ProjectPatch,
     Pronunciation,
+    Reading,
     RoleIn,
     RolePatch,
     SegmentDraft,
@@ -66,7 +67,7 @@ from app.services.dictionary import check_entry, load_dictionary
 from app.services.qc.risk import risk_hints
 from app.services.text import fidelity
 from app.services.text.pipeline import clean, finalize, find_headings, preprocess, strip_markers
-from app.services.text.pronunciation import normalize_pinyin, validate_pinyin
+from app.services.text.pronunciation import normalize_pinyin, reading_error, validate_pinyin
 from app.services.text.segmenter import STYLE_EMOTION
 from app.services.text.speakers import removable_parts
 
@@ -81,6 +82,11 @@ EMOTION_DESC = ("情绪向量，只写用到的几项，0–1，如 {\"angry\": 
 EMOTION_TEXT_DESC = "用一句话描述情绪（如「压着火气、咬牙说」），由模型理解成情绪；与 emotion 二选一"
 EMOTION_WEIGHT_DESC = (f"情绪强度 0–1。不填用默认：按风格参考录音 {DEFAULT_EMO_WEIGHT['style']}，"
                        f"向量和文字描述 {DEFAULT_EMO_WEIGHT['vector']}；太大容易失真、音色变样")
+READINGS_DESC = ("这一段的读法替换 {word, reading}：朗读时把 word 换成 reading，字幕和导出的 text 仍是 word。"
+                 "用于模型不认识、锁拼音也读不对的生僻词，换成常用的同音字（谵妄 → 沾旺）；只影响这一段，"
+                 "全文反复出现的词用 dictionary_add(kind=reading)")
+CONFIRM_UNHINTED_DESC = ("锁定系统没有提示的位置时必须为 true 才采用（会标为需要试听）；"
+                         "只在有可靠依据（词典、教材、试听确认读错）时使用。轻声锁定（「的、地、得」以外）即使为 true 也不采用")
 SPEED_DESC = "语速倍率，默认 1.0，越大越快；一般用 0.85–1.15，用户要求明显放慢或加快时可到 0.5–2.0"
 Subject = Literal["general", "math", "electrical"]
 Kind = Literal["lecture", "drama"]
@@ -180,6 +186,8 @@ def _segment_brief(session: Any, seg: Segment) -> dict[str, Any]:
         item["emotion"] = emo
     if seg.pronunciations:
         item["pronunciations"] = seg.pronunciations
+    if seg.readings:
+        item["readings"] = seg.readings
     if seg.warnings:
         item["warnings"] = seg.warnings
     if out.qc_state:
@@ -227,11 +235,12 @@ class SegmentInput(BaseModel):
         default_factory=list, max_length=10,
         description="只给拿不准的多音字词：{word, pinyin}，pinyin 带声调数字，如 chong2 gen1",
     )
+    readings: list[Reading] = Field(default_factory=list, max_length=10, description=READINGS_DESC)
 
 
 def _pronunciation_error(p: Pronunciation, source: str) -> str | None:
     if p.word not in source:
-        return f"读音标注的词「{p.word}」不在这一段原文里：{source[:40]}"
+        return f"读音标注的词「{p.word}」不在这一段的朗读文本里：{source[:40]}"
     err = validate_pinyin(p.word, p.pinyin)
     return f"「{p.word}」{err}" if err else None
 
@@ -246,6 +255,58 @@ def _check_pronunciations(prons: list[Pronunciation], source: str) -> list[dict[
 
 
 UNHINTED_LOCK_PREFIX = projects_api.UNHINTED_LOCK_PREFIX
+# 允许锁轻声的字：结构助词，模型偶尔读成 dí、dì
+NEUTRAL_OK = set("的地得")
+
+
+def _neutral_problem(lk: dict[str, str]) -> str | None:
+    syllables = lk["pinyin"].split()
+    if len(syllables) != len(lk["word"]):
+        return None
+    bad = [c for c, syl in zip(lk["word"], syllables, strict=True) if syl.endswith("5") and c not in NEUTRAL_OK]
+    if bad:
+        return (f"「{lk['word']}」= {lk['pinyin']} 锁了轻声（{'、'.join(bad)}）：模型按上下文自然会读轻，"
+                "锁定反而读怪（试用中「为了」锁成 wei4 le5 读成「胃蕾」），未采用")
+    return None
+
+
+def _screen_locks(
+    synth: str, dict_prons: list[dict[str, str]], locks: list[dict[str, str]], confirm_unhinted: bool,
+) -> tuple[list[dict[str, str]], list[str], list[dict[str, str]]]:
+    """AI 给的读音锁定过一遍服务端规则，返回 (采用的, 未采用的原因, 采用了但系统没有提示的)。
+
+    系统有提示的位置、与词典一致的锁定照常采用；没有提示的锁定默认不采用（试用中「都有」「转回」「更好」
+    这类锁定都让声调变怪），确有依据时带 confirm_unhinted=true 才采用并标为需要试听；
+    轻声（「的、地、得」以外）没有提示时一律不采用。"""
+    loose = _unhinted(synth, dict_prons, locks)
+    from_dict = {(p["word"], p["pinyin"]) for p in dict_prons}
+    accepted, skipped, confirmed = [], [], []
+    for lk in locks:
+        if lk not in loose or (lk["word"], lk["pinyin"]) in from_dict:
+            accepted.append(lk)
+        elif err := _neutral_problem(lk):
+            skipped.append(err)
+        elif confirm_unhinted:
+            accepted.append(lk)
+            confirmed.append(lk)
+        else:
+            skipped.append(f"「{lk['word']}」= {lk['pinyin']} 不是系统提示的位置，未采用：没有提示的词模型一般能读对，"
+                           "锁定反而容易让声调变怪；确有依据（词典、教材）就带 confirm_unhinted=true 重新提交")
+    return accepted, skipped, confirmed
+
+
+def _unhinted_warning(lk: dict[str, str]) -> str:
+    return (f"{UNHINTED_LOCK_PREFIX}AI 锁定了系统没有提示的读音「{lk['word']}」= {lk['pinyin']}，"
+            "锁定可能让声调变怪，请重点听；不需要就清除锁定")
+
+
+def _check_readings(readings: list[Reading], source: str) -> list[dict[str, str]]:
+    out = []
+    for r in readings:
+        if err := reading_error(r.word, r.reading, source):
+            raise ToolError(err)
+        out.append({"word": r.word.strip(), "reading": r.reading.strip()})
+    return out
 
 
 def _unhinted(synth: str, prons: list[dict[str, str]], locks: list[dict[str, str]]) -> list[dict[str, str]]:
@@ -260,35 +321,35 @@ def _unhinted(synth: str, prons: list[dict[str, str]], locks: list[dict[str, str
 
 
 def _drafts(
-    session: Any, project: Project, segments: list[SegmentInput]
+    session: Any, project: Project, segments: list[SegmentInput], confirm_unhinted: bool = False,
 ) -> tuple[list[SegmentDraft], list[tuple[int, str]], list[tuple[int, dict[str, str]]]]:
-    """返回 (片段, 未采用的读音标注, 没有系统提示的锁定)。读音标注有误不拒绝整批写入：只跳过那一条，交回给 AI 单独修正，
-    避免为一条标注重发全部分段（试用中整篇重发一次要两三分钟）。没有提示的锁定照常采用（系统也会漏报），
-    但在片段上标出「试听」，让用户重点听。"""
+    """返回 (片段, 未采用的读音标注, 采用了但系统没有提示的锁定)。读音标注有误不拒绝整批写入：只跳过那一条，交回给 AI 单独修正，
+    避免为一条标注重发全部分段（试用中整篇重发一次要两三分钟）。没有提示的锁定按 _screen_locks 的规则处理。"""
     dictionary = load_dictionary(session)
     drafts = []
     skipped: list[tuple[int, str]] = []
     unhinted: list[tuple[int, dict[str, str]]] = []
     for i, seg in enumerate(segments):
         source = seg.text.strip()
-        synth, prons, warns = finalize(source, dictionary, project.subject)
+        readings = _check_readings(seg.readings, source)
+        synth, prons, warns = finalize(source, dictionary, project.subject, readings)
         mine = []
         for p in seg.pronunciations:
-            if err := _pronunciation_error(p, source):
+            if err := _pronunciation_error(p, synth):
                 skipped.append((i, err))
             else:
                 mine.append({"word": p.word, "pinyin": normalize_pinyin(p.pinyin)})
+        mine, rejected, loose = _screen_locks(synth, prons, mine, confirm_unhinted)
+        skipped += [(i, err) for err in rejected]
         words = {p["word"] for p in mine}
         merged = [*mine, *[p for p in prons if p["word"] not in words]]
-        loose = _unhinted(synth, prons, mine)
         unhinted += [(i, lk) for lk in loose]
-        warns = [*warns, *[f"{UNHINTED_LOCK_PREFIX}AI 锁定了系统没有提示的读音「{lk['word']}」= {lk['pinyin']}，"
-                           "锁定可能让声调变怪，请重点听；不需要就清除锁定" for lk in loose]]
+        warns = [*warns, *[_unhinted_warning(lk) for lk in loose]]
         drafts.append(SegmentDraft(
             text=synth, source_text=source, role_name=seg.role, style=seg.style, emotion=STYLE_EMOTION[seg.style],
             **_emotion_fields(seg.emotion, seg.emotion_text, seg.emotion_weight),
             speed=seg.speed, pause_after_ms=seg.pause_after_ms,
-            pronunciations=[Pronunciation(**p) for p in merged],
+            pronunciations=[Pronunciation(**p) for p in merged], readings=[Reading(**r) for r in readings],
             warnings=[f"AI 提示：{n}" for n in seg.notes] + warns,
         ))
     return drafts, skipped, unhinted
@@ -434,6 +495,7 @@ def _register_tools(srv: MCPServer) -> None:
         mode: Annotated[Mode | None, Field(description="不填则用文稿当前的模式")] = None,
         discard_audio: Annotated[bool, Field(
             description="文稿已有生成的音频时，替换分段会删除这些音频。征得用户同意后才设为 true")] = False,
+        confirm_unhinted: Annotated[bool, Field(description=CONFIRM_UNHINTED_DESC)] = False,
     ) -> dict[str, Any]:
         """用你的分段整体替换文稿的片段。服务端校验没有漏改内容，再统一转换数字公式读法、应用词典。
         替换前的分段会保存为快照，用户可在网页上撤销。"""
@@ -459,7 +521,7 @@ def _register_tools(srv: MCPServer) -> None:
                     f"该文稿已有 {generated} 段生成了音频，替换分段会删除这些音频（相同文本再次生成时不会重复推理的缓存也会清除）。"
                     "请先征得用户同意，再带 discard_audio=true 重试；替换前的分段会保留快照，用户可在网页上撤销。"
                 )
-            drafts, skipped, unhinted = _drafts(s, p, segments)
+            drafts, skipped, unhinted = _drafts(s, p, segments, confirm_unhinted)
             if mode and mode != p.mode:
                 p.mode = mode
             if not p.original_text:
@@ -478,6 +540,7 @@ def _register_tools(srv: MCPServer) -> None:
                 # 写回后的结果直接返回，不必再 get_project 核对（试用中 AI 写回后反复查看占了好几步）
                 "segments": [{"id": seg.id, "text": seg.text,
                               **({"pronunciations": seg.pronunciations} if seg.pronunciations else {}),
+                              **({"readings": seg.readings} if seg.readings else {}),
                               **({"hints": [h.text for h in hs]} if (hs := projects_api._segment_out(s, seg).hints) else {})}
                              for seg in ordered],
             }
@@ -488,10 +551,11 @@ def _register_tools(srv: MCPServer) -> None:
                 nexts.append(f"{'、'.join(missing)}还没有音色：请问用户每个角色用哪个音色（list_voices），再用 set_role 设置")
             if skipped:
                 out["skipped_pronunciations"] = [{"segment_id": ids[i], "index": i, "problem": err} for i, err in skipped]
-                nexts.append("这几条读音标注未采用，需要的话用 update_segment 单独修正，不要重发全部分段")
+                nexts.append("这几条读音标注未采用（格式有误，或不是系统提示的位置、锁了轻声）；"
+                             "大多数不需要补，确有需要再用 update_segment 单独修正，不要重发全部分段")
             if unhinted:
                 out["unhinted_locks"] = [{"segment_id": ids[i], "index": i, **lk} for i, lk in unhinted]
-                nexts.append("unhinted_locks 是系统没有提示的锁定，已标为需要试听；没有可靠依据的请用 update_segment 清除")
+                nexts.append("unhinted_locks 是按 confirm_unhinted 采用的、系统没有提示的锁定，已标为需要试听")
             out["next"] = "；".join(nexts) if nexts else "已写入，结果见 segments，无需再 get_project 核对"
             return out
 
@@ -505,6 +569,9 @@ def _register_tools(srv: MCPServer) -> None:
         pause_after_ms: Annotated[int | None, Field(ge=0, le=3000)] = None,
         pronunciations: Annotated[list[Pronunciation] | None, Field(
             max_length=10, description="替换这一段的读音标注；[] 清空")] = None,
+        readings: Annotated[list[Reading] | None, Field(
+            max_length=10, description=READINGS_DESC + "；替换这一段全部读法替换，[] 清空")] = None,
+        confirm_unhinted: Annotated[bool, Field(description=CONFIRM_UNHINTED_DESC)] = False,
         emotion: Annotated[dict[EmotionKey, Annotated[float, Field(ge=0, le=1)]] | None, Field(
             description=EMOTION_DESC + "；传了就改用向量方式")] = None,
         emotion_text: Annotated[str | None, Field(max_length=200, description=EMOTION_TEXT_DESC + "；传了就改用文字描述方式")] = None,
@@ -512,12 +579,17 @@ def _register_tools(srv: MCPServer) -> None:
         reset_emotion: Annotated[bool, Field(description="恢复默认：按风格参考录音、默认强度")] = False,
         role: Annotated[str | None, Field(max_length=50, description="情景剧：改成哪个角色说；\"\" 改成旁白；没有的角色会新建")] = None,
     ) -> dict[str, Any]:
-        """修改单个片段。改原文后自动重新规范化；已生成的音频保留为历史版本，需要重新 generate。"""
+        """修改单个片段。改原文或读法替换后自动重新规范化；已生成的音频保留为历史版本，需要重新 generate。"""
         with session_scope() as s:
             seg = projects_api._get_segment(s, segment_id)
             data: dict[str, Any] = {}
+            source = text.strip() if text is not None else seg.source_text
             if text is not None:
                 data.update(text=text.strip(), renormalize=True)
+            if readings is not None:
+                data["readings"] = _check_readings(readings, source)
+            confirmed: list[dict[str, str]] = []
+            skipped: list[str] = []
             if style is not None:
                 data.update(style=style, emotion=STYLE_EMOTION[style])
             if speed is not None:
@@ -525,7 +597,11 @@ def _register_tools(srv: MCPServer) -> None:
             if pause_after_ms is not None:
                 data["pause_after_ms"] = pause_after_ms
             if pronunciations is not None:
-                data["pronunciations"] = _check_pronunciations(pronunciations, text or seg.source_text)
+                p_ = projects_api._get_project(s, seg.project_id)
+                synth, dict_prons, _w = finalize(source, load_dictionary(s), p_.subject,
+                                                 data.get("readings", seg.readings))
+                locks = _check_pronunciations(pronunciations, synth)
+                data["pronunciations"], skipped, confirmed = _screen_locks(synth, dict_prons, locks, confirm_unhinted)
             if reset_emotion:
                 if emotion is not None or emotion_text is not None or emotion_weight is not None:
                     raise ToolError("reset_emotion 不能和 emotion / emotion_text / emotion_weight 一起用")
@@ -538,18 +614,28 @@ def _register_tools(srv: MCPServer) -> None:
                 raise ToolError("没有要修改的内容")
             projects_api.update_segment(segment_id, SegmentPatch(**data), s)
             s.refresh(seg)
-            return _segment_brief(s, seg)
+            if confirmed:
+                seg.warnings = [*seg.warnings, *[_unhinted_warning(lk) for lk in confirmed]]
+                s.commit()
+                s.refresh(seg)
+            out = _segment_brief(s, seg)
+            if skipped:
+                out["skipped_pronunciations"] = skipped
+            return out
 
     @srv.tool(title="预览读法", annotations=ro)
     @_logged
     def preview_reading(
         text: Annotated[str, Field(min_length=1, max_length=50000, description="可以一次传入全文")],
         subject: Subject = "general",
+        readings: Annotated[list[Reading] | None, Field(
+            max_length=20, description="试用的读法替换（不保存），看换成同音字后的朗读文本")] = None,
     ) -> dict[str, Any]:
         """查看文字实际会怎么读：规范化后的朗读文本、会应用的读音标注、需要留意的提示（多音字、字母串）。
         建议分段前对全文调用一次：hints 只出现在模型可能读错的位置，context 是提示所在的上下文。"""
         with session_scope() as s:
-            synth, prons, warns = finalize(text, load_dictionary(s), subject)
+            synth, prons, warns = finalize(text, load_dictionary(s), subject,
+                                           [r.model_dump() for r in readings or []])
         hints = [{"kind": h["kind"], "text": h["text"], "context": synth[max(0, h["start"] - 10):h["end"] + 10].replace("\n", " "),
                   "note": h["note"], **({"locks": h["locks"]} if h.get("locks") else {})}
                  for h in risk_hints(synth, prons)]

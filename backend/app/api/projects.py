@@ -49,6 +49,7 @@ from app.services.dictionary import load_dictionary
 from app.services.generation.service import GenerationError, audio_stale, create_job
 from app.services.qc.risk import risk_hints
 from app.services.text.pipeline import finalize
+from app.services.text.pronunciation import reading_error
 from app.services.text.sections import group_sections, source_check
 from app.services.text.speakers import parse_script
 from app.workers.generation import get_worker
@@ -76,7 +77,7 @@ def _qc_state(seg: Segment, audio: SegmentAudio | None) -> str | None:
         return None
     qc = audio.qc or {}
     status = qc.get("status", "unchecked")
-    if status == "fail":
+    if status in ("fail", "minor"):  # minor 是单字多读、漏读或读错，同音字已被过滤，不放行
         return "confirmed" if seg.qc_ack else "review"
     if status == "unchecked":
         return "confirmed" if seg.qc_ack else "unchecked"
@@ -190,7 +191,8 @@ def _make_segments(
             style=d.style, emotion=d.emotion,
             emo_mode=d.emo_mode, emo_weight=d.emo_weight, emo_vector=d.emo_vector, emo_text=d.emo_text.strip(),
             speed=d.speed, pause_after_ms=d.pause_after_ms,
-            pronunciations=[p.model_dump() for p in d.pronunciations], warnings=d.warnings,
+            pronunciations=[p.model_dump() for p in d.pronunciations],
+            readings=[r.model_dump() for r in d.readings], warnings=d.warnings,
         )
         for i, d in enumerate(drafts)
     ]
@@ -309,14 +311,14 @@ def delete_project(project_id: int, session: Session = Depends(get_session)) -> 
 
 MAX_SNAPSHOTS = 5
 _SNAPSHOT_FIELDS = ("text", "source_text", "role_id", "style", "emotion", "emo_mode", "emo_weight", "emo_vector", "emo_text",
-                    "speed", "pause_after_ms", "pronunciations", "warnings")
+                    "speed", "pause_after_ms", "pronunciations", "readings", "warnings")
 
 
 def _snapshot(p: Project, source: str) -> dict:
     return {
         "created_at": datetime.now(UTC).isoformat(),
         "source": source,
-        "segments": [{f: getattr(seg, f) for f in _SNAPSHOT_FIELDS} for seg in p.segments],
+        "segments": [{f: getattr(seg, f) for f in _SNAPSHOT_FIELDS if getattr(seg, f) is not None} for seg in p.segments],
     }
 
 
@@ -373,6 +375,12 @@ def update_segment(segment_id: int, body: SegmentPatch, session: Session = Depen
     data = body.model_dump(exclude_unset=True, exclude={"renormalize"})
     if "pronunciations" in data:
         data["pronunciations"] = [dict(p) for p in data["pronunciations"]]
+    if "readings" in data:
+        data["readings"] = [dict(r) for r in data["readings"]]
+        source = body.text if body.text is not None else seg.source_text
+        for r in data["readings"]:
+            if err := reading_error(r["word"], r["reading"], source):
+                raise HTTPException(400, err)
     if data.get("role_id") is not None and session.get(Role, data["role_id"]) is None:
         raise HTTPException(400, "角色不存在")
     for k in ("emo_mode", "emo_text"):
@@ -391,11 +399,20 @@ def update_segment(segment_id: int, body: SegmentPatch, session: Session = Depen
         seg.warnings = [w for w in seg.warnings if not ((m := _UNHINTED_WARNING_RE.match(w)) and m.group(1) not in words)]
     if body.renormalize and body.text is not None:
         seg.source_text = body.text
-        text, prons, warns = finalize(body.text, load_dictionary(session), seg.project.subject)
+        text, prons, warns = finalize(body.text, load_dictionary(session), seg.project.subject, seg.readings)
         seg.text = text
         if body.pronunciations is None:
             seg.pronunciations = prons
         seg.warnings = warns
+    elif "readings" in data:
+        # 只改读法：按原文重新规范化；保留 AI 和人工的提醒、仍在朗读文本里的读音标注
+        text, prons, warns = finalize(seg.source_text, load_dictionary(session), seg.project.subject, seg.readings)
+        seg.text = text
+        if body.pronunciations is None:
+            kept = [p for p in seg.pronunciations if p["word"] in text]
+            words = {p["word"] for p in kept}
+            seg.pronunciations = kept + [p for p in prons if p["word"] not in words]
+        seg.warnings = [w for w in seg.warnings if w.startswith(("AI 提示", UNHINTED_LOCK_PREFIX))] + warns
     session.commit()
     session.refresh(seg)
     return _segment_out(session, seg)
@@ -512,7 +529,8 @@ def _export_parts(session: Session, p: Project) -> list[export_service.Part]:
         if audio is None:
             missing.append(seg.idx + 1)
             continue
-        part = export_service.Part(seg, settings.storage_dir / audio.processed_path, _qc_state(seg, audio))
+        part = export_service.Part(seg, settings.storage_dir / audio.processed_path, _qc_state(seg, audio),
+                                   qc_detail=export_service.qc_detail(seg, audio))
         if seg.role_id and (role := session.get(Role, seg.role_id)):
             voice = session.get(Voice, role.voice_id) if role.voice_id else None
             part.speaker = role.name

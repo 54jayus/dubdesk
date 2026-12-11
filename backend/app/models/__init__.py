@@ -130,6 +130,9 @@ class Segment(Base):
     speed: Mapped[float] = mapped_column(Float, default=1.0)
     pause_after_ms: Mapped[int] = mapped_column(Integer, default=500)
     pronunciations: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    # 这一段的读法替换 [{word, reading}]：只改朗读文本 text（如生僻词「谵妄」读作同音的「沾旺」），
+    # 字幕和清单仍用 source_text。旧库补列后为 NULL，按空列表处理
+    readings: Mapped[list[Any] | None] = mapped_column(JSON, nullable=True, default=list)
     warnings: Mapped[list[Any]] = mapped_column(JSON, default=list)
     status: Mapped[str] = mapped_column(String(20), default="pending")
     current_audio_id: Mapped[int | None] = mapped_column(Integer, nullable=True)

@@ -197,6 +197,12 @@ class Pronunciation(BaseModel):
     pinyin: str
 
 
+class Reading(BaseModel):
+    """片段级读法替换：朗读时把 word 换成 reading，字幕仍显示 word。"""
+    word: str = Field(min_length=1, max_length=50)
+    reading: str = Field(min_length=1, max_length=100)
+
+
 class SegmentDraft(BaseModel):
     text: str = Field(min_length=1)
     source_text: str = ""
@@ -212,6 +218,7 @@ class SegmentDraft(BaseModel):
     speed: float = Field(1.0, ge=0.5, le=2.0)
     pause_after_ms: int = Field(500, ge=0, le=5000)
     pronunciations: list[Pronunciation] = Field(default_factory=list)
+    readings: list[Reading] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
@@ -316,8 +323,14 @@ class SegmentOut(ORM):
     speed: float
     pause_after_ms: int
     pronunciations: list[Pronunciation]
+    readings: list[Reading] = Field(default_factory=list)
     warnings: list[str]
     status: str
+
+    @field_validator("readings", mode="before")
+    @classmethod
+    def _readings_null(cls, v: Any) -> Any:
+        return v or []  # 旧库补列后为 NULL
     current_audio_id: int | None
     current_audio: SegmentAudioOut | None = None
     qc_ack: bool = False
@@ -340,6 +353,7 @@ class SegmentPatch(BaseModel):
     speed: float | None = Field(None, ge=0.5, le=2.0)
     pause_after_ms: int | None = Field(None, ge=0, le=5000)
     pronunciations: list[Pronunciation] | None = None
+    readings: list[Reading] | None = None  # 改了就按原文重新规范化
     qc_ack: bool | None = None
     renormalize: bool = False
 

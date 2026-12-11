@@ -120,6 +120,10 @@ def audio_stale(session: Session, settings: Settings, segment: Segment, audio: S
     return key is not None and key != audio.cache_key
 
 
+# 这些质检结论会换种子重试；重试后仍是这两种就交给人工（见 api/projects._qc_state）
+RETRY_STATUSES = ("fail", "minor")
+
+
 @dataclass
 class SynthesisOutcome:
     audio: SegmentAudio
@@ -193,14 +197,14 @@ def synthesize_segment(session: Session, settings: Settings, segment: Segment, f
     )
     audio = _synthesize_once(session, settings, segment, engine, req, key, apply_speed, ref)
     retries = settings.qc_max_retries if settings.qc_auto_retry else 0
-    if retries and audio.qc.get("status") == "fail":
-        # 未通过质检：换随机种子重新合成，直到通过或用完次数，保留最好的版本（所有版本都留在历史里）。
+    if retries and audio.qc.get("status") in RETRY_STATUSES:
+        # 未通过质检（含单字差异 minor）：换随机种子重新合成，直到通过或用完次数，保留最好的版本（所有版本都留在历史里）。
         # 字母读两遍这类偶发错误，换一两次种子通常就好；每次都不过多半是系统性问题，交给人工改写。
         tries = [audio]
         for n in range(1, retries + 1):
             req.seed = seed + n
             tries.append(_synthesize_once(session, settings, segment, engine, req, key, apply_speed, ref))
-            if tries[-1].qc.get("status") != "fail":
+            if tries[-1].qc.get("status") not in RETRY_STATUSES:
                 break
         audio = min(tries, key=lambda a: score(a.qc))
         audio.qc = {**audio.qc, "retried": True, "attempts": len(tries)}

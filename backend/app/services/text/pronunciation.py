@@ -40,6 +40,15 @@ def validate_reading(word: str, reading: str) -> str | None:
     return None
 
 
+def reading_error(word: str, reading: str, source: str) -> str | None:
+    """片段级读法替换的校验：词必须在这一段原文里。"""
+    if err := validate_reading(word, reading):
+        return f"读法替换「{word}」：{err}"
+    if word.strip() not in source:
+        return f"读法替换的词「{word}」不在这一段原文里：{source[:40]}"
+    return None
+
+
 def normalize_pinyin(pinyin: str) -> str:
     return " ".join(pinyin.strip().lower().replace("v", "ü").split())
 

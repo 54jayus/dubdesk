@@ -1732,6 +1732,16 @@ export interface components {
              */
             unchecked?: number;
         };
+        /**
+         * Reading
+         * @description 片段级读法替换：朗读时把 word 换成 reading，字幕仍显示 word。
+         */
+        Reading: {
+            /** Word */
+            word: string;
+            /** Reading */
+            reading: string;
+        };
         /** RiskHint */
         RiskHint: {
             /**
@@ -1880,6 +1890,8 @@ export interface components {
             pause_after_ms?: number;
             /** Pronunciations */
             pronunciations?: components["schemas"]["Pronunciation"][];
+            /** Readings */
+            readings?: components["schemas"]["Reading"][];
             /** Warnings */
             warnings?: string[];
         };
@@ -1920,6 +1932,8 @@ export interface components {
             pause_after_ms: number;
             /** Pronunciations */
             pronunciations: components["schemas"]["Pronunciation"][];
+            /** Readings */
+            readings?: components["schemas"]["Reading"][];
             /** Warnings */
             warnings: string[];
             /** Status */
@@ -1966,6 +1980,8 @@ export interface components {
             pause_after_ms?: number | null;
             /** Pronunciations */
             pronunciations?: components["schemas"]["Pronunciation"][] | null;
+            /** Readings */
+            readings?: components["schemas"]["Reading"][] | null;
             /** Qc Ack */
             qc_ack?: boolean | null;
             /**

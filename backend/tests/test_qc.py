@@ -18,9 +18,20 @@ def test_compare_reports_problems():
     assert missing.diffs[0]["expected"] == "我们"
     repeated = compare("今天我们学习交流调压电路", "今天我们学习交流调压电路电路")
     assert repeated.status == "fail" and repeated.diffs[0]["type"] == "extra"
-    # 长句里单个字不同：小差异，提示但不重试
+    # 长句里单个字不同：同音字（的/得）不算差异，多出的「了」是 minor
     minor = compare("同学们好，今天我们一起来学习放大电路的静态分析", "同学们好，今天我们一起来学习放大电路得静态分析了")
-    assert minor.status in ("pass", "minor")
+    assert minor.status == "minor" and [d["heard"] for d in minor.diffs] == ["了"]
+
+
+def test_compare_minor_cases_from_real_runs():
+    # 实战里被当成 minor 放行的真错：句尾多字、非同音替换
+    assert compare("医生把病人推到了门外等候区", "医生把病人推到了门卫等候区").status == "minor"
+    assert compare("这一点需要家属们格外注意", "这一点需要家属们格外注意他").status == "minor"
+    # 多出的填充音（啊、嗯）不计入，但留在差异里
+    filler = compare("这一点需要家属们格外注意", "这一点需要家属们格外注意啊")
+    assert filler.status == "pass" and filler.diffs[0]["ignored"] is True
+    # 字母不算填充音
+    assert compare("这一点需要家属们格外注意", "这一点需要家属们格外注意A").status != "pass"
 
 
 def test_risk_hints():
@@ -120,6 +131,35 @@ def test_generation_retries_until_pass_or_limit(client, monkeypatch):
     seg = client.get(f"/api/v1/projects/{project['id']}").json()["segments"][0]
     assert fake.calls == 3 and seg["qc_state"] == "review"
     assert len(client.get(f"/api/v1/segments/{seg['id']}/versions").json()) == 3
+
+
+def test_generation_minor_is_retried_then_reviewed(client, monkeypatch):
+    from app.services.qc import asr
+
+    # 单字差异也换种子重试，重试后消除就算 retried
+    fake = _FakeASR(["医生把病人推到了门卫等候区", "医生把病人推到了门外等候区"])
+    monkeypatch.setattr(asr, "get_asr", lambda: fake)
+    project = _project(client, "医生把病人推到了门外等候区")
+    job = client.post(f"/api/v1/projects/{project['id']}/generate", json={}).json()
+    wait_job(client, job["id"])
+    seg = client.get(f"/api/v1/projects/{project['id']}").json()["segments"][0]
+    assert fake.calls == 2 and seg["qc_state"] == "retried"
+
+    # 一直有单字差异：不放行，交给人工确认；清单里带上识别结果和差异
+    fake = _FakeASR(["医生把病人推到了门卫等候区"] * 5)
+    monkeypatch.setattr(asr, "get_asr", lambda: fake)
+    project = _project(client, "医生把病人推到了门外等候区")
+    job = client.post(f"/api/v1/projects/{project['id']}/generate", json={}).json()
+    wait_job(client, job["id"])
+    seg = client.get(f"/api/v1/projects/{project['id']}").json()["segments"][0]
+    assert fake.calls > 1 and seg["qc_state"] == "review"
+    assert seg["current_audio"]["qc"]["asr"]["status"] == "minor"
+    m = client.get(f"/api/v1/projects/{project['id']}/timeline").json()
+    detail = m["segments"][0]["qc_detail"]
+    assert m["segments"][0]["qc"] == "review"
+    assert detail["asr"]["heard"] == "医生把病人推到了门卫等候区"
+    assert detail["asr"]["diffs"][0]["expected"] == "外" and detail["asr"]["diffs"][0]["heard"] == "卫"
+    assert detail["attempts"] == fake.calls
 
 
 def test_generation_needs_review_and_ack(client, monkeypatch):

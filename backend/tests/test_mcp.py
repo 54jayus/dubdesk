@@ -81,12 +81,12 @@ def test_preprocess_flow(client):
             {"word": "重根", "pinyin": "chong2"}, {"word": "实根", "pinyin": "shi2 gen1"}]}])
     assert not err and out["segment_count"] == 2
     skipped = out["skipped_pronunciations"]
-    assert [x["index"] for x in skipped] == [0, 1]
-    assert "不在这一段原文里" in skipped[0]["problem"] and "重根" in skipped[1]["problem"]
+    assert [x["index"] for x in skipped] == [0, 1, 1]
+    assert "不在这一段的朗读文本里" in skipped[0]["problem"] and "重根" in skipped[1]["problem"]
+    assert "实根" in skipped[2]["problem"] and "confirm_unhinted" in skipped[2]["problem"]  # 没有提示的锁定默认不采用
     seg = client.get(f"/api/v1/projects/{pid}").json()["segments"][1]
     assert seg["id"] == skipped[1]["segment_id"]
-    assert {"word": "实根", "pinyin": "shi2 gen1"} in seg["pronunciations"]
-    assert all(p["pinyin"] != "chong2" for p in seg["pronunciations"])
+    assert all(p["word"] != "实根" and p["pinyin"] != "chong2" for p in seg["pronunciations"])
     err, msg = _call(client, "update_segment", segment_id=seg["id"], pronunciations=[{"word": "重根", "pinyin": "chong2"}])
     assert err and "重根" in msg  # 单独修改时仍然直接报错
 
@@ -161,9 +161,10 @@ def test_set_segments_flags_unhinted_locks(client):
     assert not err
     err, out = _call(client, "set_segments", project_id=created["id"], segments=[
         {"text": "三个量确定了输出特性曲线上的一个点。", "pronunciations": [{"word": "曲线", "pinyin": "qu3 xian4"}]},
-        {"text": "今天我们学习交流调压电路。", "pronunciations": [{"word": "调压", "pinyin": "tiao2 ya1"}]}])
+        {"text": "今天我们学习交流调压电路。", "pronunciations": [{"word": "调压", "pinyin": "tiao2 ya1"}]}],
+        confirm_unhinted=True)
     assert not err
-    # 「调压」有系统提示，锁定正常；「曲线」没有提示，照常采用但列出来、标为需要试听
+    # 「调压」有系统提示，锁定正常；「曲线」没有提示，确认后才采用，列出来、标为需要试听
     assert [(x["index"], x["word"]) for x in out["unhinted_locks"]] == [(0, "曲线")]
     assert "unhinted_locks" in out["next"]
     # 写回结果直接带上每段的朗读文本和读音，不必再查
@@ -175,6 +176,65 @@ def test_set_segments_flags_unhinted_locks(client):
     seg = client.patch(f"/api/v1/segments/{seg['id']}", json={"pronunciations": []}).json()
     assert not any(w.startswith("试听：") for w in seg["warnings"])
     assert not any(w.startswith("试听：") for w in out["warnings"])
+
+
+def test_unhinted_and_neutral_locks_are_screened(client):
+    text = "为了更好地理解，我们都有必要转回去看。"
+    err, created = _call(client, "create_project", title="锁定规则", text=text)
+    assert not err
+    locks = [{"word": "为了", "pinyin": "wei4 le5"}, {"word": "更好", "pinyin": "geng4 hao3"}]
+    # 默认：没有提示的锁定一律不采用，逐条说明原因
+    err, out = _call(client, "set_segments", project_id=created["id"], segments=[{"text": text, "pronunciations": locks}])
+    assert not err and "unhinted_locks" not in out
+    problems = [x["problem"] for x in out["skipped_pronunciations"]]
+    assert "轻声" in problems[0] and "为了" in problems[0]
+    assert "更好" in problems[1] and "confirm_unhinted" in problems[1]
+    seg = out["segments"][0]
+    assert "pronunciations" not in seg
+    # confirm_unhinted：普通锁定采用并标为需要试听，轻声锁定仍不采用
+    err, out = _call(client, "update_segment", segment_id=seg["id"], pronunciations=locks, confirm_unhinted=True)
+    assert not err
+    assert out["pronunciations"] == [{"word": "更好", "pinyin": "geng4 hao3"}]
+    assert any("轻声" in x for x in out["skipped_pronunciations"])
+    assert any(w.startswith("试听：") and "更好" in w for w in out["warnings"])
+    # 「的」的轻声可以锁（不在提示位置也要 confirm）
+    err, out = _call(client, "update_segment", segment_id=seg["id"], text="这是我的书。",
+                     pronunciations=[{"word": "我的", "pinyin": "wo3 de5"}], confirm_unhinted=True)
+    assert not err and out["pronunciations"] == [{"word": "我的", "pinyin": "wo3 de5"}]
+
+
+def test_segment_readings(client):
+    """生僻词换同音字朗读：合成和回检用朗读文本，字幕、清单仍是原文。"""
+    text = "病人出现了谵妄症状。"
+    err, created = _call(client, "create_project", title="读法", text=text)
+    assert not err
+    err, out = _call(client, "set_segments", project_id=created["id"], segments=[
+        {"text": text, "readings": [{"word": "谵妄", "reading": "沾旺"}]}])
+    assert not err and out["segments"][0]["text"] == "病人出现了沾旺症状。"
+    assert out["segments"][0]["readings"] == [{"word": "谵妄", "reading": "沾旺"}]
+    sid = out["segments"][0]["id"]
+    seg = client.get(f"/api/v1/projects/{created['id']}").json()["segments"][0]
+    assert seg["source_text"] == text and seg["readings"] == [{"word": "谵妄", "reading": "沾旺"}]
+
+    # 改原文：读法替换保留
+    err, out = _call(client, "update_segment", segment_id=sid, text="谵妄是一种急性脑功能障碍。")
+    assert not err and out["text"].startswith("沾旺是")
+    # 只改读法：按原文重新规范化，AI 提示保留
+    err, out = _call(client, "update_segment", segment_id=sid, readings=[])
+    assert not err and out["text"] == "谵妄是一种急性脑功能障碍。" and "readings" not in out
+    err, msg = _call(client, "update_segment", segment_id=sid, readings=[{"word": "不存在", "reading": "布存在"}])
+    assert err and "不在这一段原文里" in msg
+
+    err, out = _call(client, "preview_reading", text="谵妄", readings=[{"word": "谵妄", "reading": "沾旺"}])
+    assert not err and out["text"] == "沾旺"
+
+    # 网页接口同样可改，撤销快照里也带着
+    seg = client.patch(f"/api/v1/segments/{sid}", json={"readings": [{"word": "谵妄", "reading": "沾旺"}]}).json()
+    assert seg["text"].startswith("沾旺是") and seg["source_text"].startswith("谵妄是")
+    err, _ = _call(client, "set_segments", project_id=created["id"], segments=[{"text": text}])
+    assert not err
+    restored = client.post(f"/api/v1/projects/{created['id']}/segments/restore").json()
+    assert restored["segments"][0]["readings"] == [{"word": "谵妄", "reading": "沾旺"}]
 
 
 def test_export_package(client):

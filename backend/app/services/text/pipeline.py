@@ -130,10 +130,14 @@ def chunk_paragraphs(text: str, limit: int) -> list[str]:
 
 
 def finalize(
-    text: str, dictionary: PronunciationDict, subject: str = "general"
+    text: str, dictionary: PronunciationDict, subject: str = "general",
+    readings: list[dict[str, str]] | None = None,
 ) -> tuple[str, list[dict[str, str]], list[str]]:
-    """对单段执行规范化（含读法替换）和多音字标注，返回 (合成文本, 读音标注, 提示)。"""
-    norm = normalize(text, subject=subject, readings=dictionary.readings)
+    """对单段执行规范化（含读法替换）和多音字标注，返回 (合成文本, 读音标注, 提示)。
+
+    readings：这一段自己的读法替换，与词典里的同词条冲突时以它为准。"""
+    merged = {**dictionary.readings, **{r["word"]: r["reading"] for r in readings or []}}
+    norm = normalize(text, subject=subject, readings=merged)
     return norm.text, dictionary.annotate(norm.text), list(norm.warnings)
 
 

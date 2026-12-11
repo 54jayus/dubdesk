@@ -189,6 +189,27 @@ function removePron(word: string) {
   patch({ pronunciations: props.segment.pronunciations.filter((p) => p.word !== word) })
 }
 
+// 读法替换：生僻词换同音常用字朗读（谵妄 → 沾旺），字幕仍显示原文
+const readings = computed(() => props.segment.readings ?? [])
+const addingReading = ref(false)
+const readingWord = ref('')
+const readingText = ref('')
+
+function removeReading(word: string) {
+  patch({ readings: readings.value.filter((r) => r.word !== word) })
+}
+
+async function addReading() {
+  const word = readingWord.value.trim()
+  const reading = readingText.value.trim()
+  if (!word || !reading) return
+  const ok = await patch({ readings: [...readings.value.filter((r) => r.word !== word), { word, reading }] })
+  if (!ok) return
+  addingReading.value = false
+  readingWord.value = ''
+  readingText.value = ''
+}
+
 function addPron() {
   const word = pronWord.value.trim()
   const pinyin = pronPinyin.value.trim()
@@ -254,7 +275,7 @@ async function markHeard(): Promise<boolean> {
 
 defineExpose({ playAudio, showNewVersion, togglePlay, markHeard })
 
-const VERSION_QC: Record<string, string> = { pass: '回检通过', minor: '回检有细小差异', fail: '回检未通过', unchecked: '未回检' }
+const VERSION_QC: Record<string, string> = { pass: '回检通过', minor: '回检有单字差异', fail: '回检未通过', unchecked: '未回检' }
 
 function versionQC(v: SegmentAudio) {
   const qc = (v.qc ?? {}) as { status?: string; asr?: { text?: string } | null }
@@ -313,6 +334,7 @@ const fmtTime = (s: string) => new Date(s).toLocaleTimeString('zh-CN', { hour12:
         @change="patchNumber('pause_after_ms', 0, 5000, $event)" /><span class="muted">ms</span>
       <span class="sep" aria-hidden="true" />
       <button v-if="!locked && !addingPron" type="button" class="btn small link" @click="addingPron = true">+ 标注读音</button>
+      <button v-if="!locked && !addingReading" type="button" class="btn small link" title="模型不认识的生僻词换成同音常用字朗读，字幕仍显示原文" @click="addingReading = true">+ 换字朗读</button>
     </div>
     <EmotionEditor v-if="showSettings" :segment="segment" :locked="locked" @patch="patch" />
 
@@ -359,6 +381,20 @@ const fmtTime = (s: string) => new Date(s).toLocaleTimeString('zh-CN', { hour12:
         <button class="btn small link" @click="addingPron = false">取消</button>
       </template>
       <button v-else-if="!locked" class="btn small link" @click="addingPron = true">+ 标注读音</button>
+    </div>
+
+    <div v-if="readings.length || addingReading" class="row small prons">
+      <span class="muted" title="朗读时换成同音字，字幕和导出仍显示原文">读作：</span>
+      <span v-for="r in readings" :key="r.word" class="chip">
+        {{ r.word }} <span class="muted">→ {{ r.reading }}</span>
+        <button v-if="!locked" title="移除" :aria-label="`移除 ${r.word} 的读法替换`" @click="removeReading(r.word)">×</button>
+      </span>
+      <template v-if="addingReading">
+        <input v-model="readingWord" placeholder="原词，如 谵妄" aria-label="原词" style="width: 100px" />
+        <input v-model="readingText" placeholder="同音字，如 沾旺" aria-label="朗读时换成" style="width: 100px" @keyup.enter="addReading" />
+        <button class="btn small" @click="addReading">添加</button>
+        <button class="btn small link" @click="addingReading = false">取消</button>
+      </template>
     </div>
 
     <div v-for="(w, i) in allWarnings" :key="`${i}-${w}`" class="warn">{{ w }}</div>
