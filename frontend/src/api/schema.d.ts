@@ -1147,6 +1147,8 @@ export interface components {
             qc_auto_retry?: boolean | null;
             /** Qc Max Retries */
             qc_max_retries?: number | null;
+            /** Qc Speaker Check */
+            qc_speaker_check?: boolean | null;
             /** Engine Idle Unload Minutes */
             engine_idle_unload_minutes?: number | null;
             /** Backup Interval Hours */
@@ -1196,6 +1198,8 @@ export interface components {
             qc_auto_retry: boolean;
             /** Qc Max Retries */
             qc_max_retries: number;
+            /** Qc Speaker Check */
+            qc_speaker_check: boolean;
             /** Engine Idle Unload Minutes */
             engine_idle_unload_minutes: number;
             /** Backup Interval Hours */

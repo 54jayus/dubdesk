@@ -3387,6 +3387,17 @@
             ],
             "title": "Qc Max Retries"
           },
+          "qc_speaker_check": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Qc Speaker Check"
+          },
           "engine_idle_unload_minutes": {
             "anyOf": [
               {
@@ -3522,6 +3533,10 @@
             "type": "integer",
             "title": "Qc Max Retries"
           },
+          "qc_speaker_check": {
+            "type": "boolean",
+            "title": "Qc Speaker Check"
+          },
           "engine_idle_unload_minutes": {
             "type": "integer",
             "title": "Engine Idle Unload Minutes"
@@ -3563,6 +3578,7 @@
           "asr_reason",
           "qc_auto_retry",
           "qc_max_retries",
+          "qc_speaker_check",
           "engine_idle_unload_minutes",
           "backup_interval_hours",
           "backup_keep",

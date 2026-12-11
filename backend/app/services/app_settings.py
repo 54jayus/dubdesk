@@ -60,6 +60,7 @@ EDITABLE: dict[str, type] = {
     "asr_enabled": bool,
     "qc_auto_retry": bool,
     "qc_max_retries": int,
+    "qc_speaker_check": bool,
     "engine_idle_unload_minutes": int,
     "backup_interval_hours": int,
     "backup_keep": int,

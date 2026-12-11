@@ -105,7 +105,8 @@ export function needsListening(s: S['SegmentOut']): boolean {
     (s.qc_state === 'review' ||
       s.qc_state === 'unchecked' ||
       (s.hints?.length ?? 0) > 0 ||
-      s.warnings.some((w) => w.startsWith('试听：')))
+      s.warnings.some((w) => w.startsWith('试听：')) ||
+      (s.current_audio?.warnings ?? []).some((w) => w.startsWith('试听：')))
   )
 }
 

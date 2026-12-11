@@ -33,6 +33,7 @@ class Part:
     speaker: str | None = None  # 情景剧的角色名，旁白为 None
     speaker_voice: dict[str, Any] | None = None  # 角色的音色 {id, name}
     qc_detail: dict[str, Any] | None = None  # 质检详情，见 qc_detail()
+    times: list[list[int]] | None = None  # ASR 对齐的每个字的时间 [[起始字符, 结束字符, 起 ms, 止 ms]]，相对 spoken_text
 
 
 def qc_detail(seg: Segment, audio: SegmentAudio) -> dict[str, Any]:
@@ -50,7 +51,13 @@ def qc_detail(seg: Segment, audio: SegmentAudio) -> dict[str, Any]:
                   for h in risk_hints(seg.text, seg.pronunciations)],
         "pronunciations": list(seg.pronunciations or []),
         "readings": list(seg.readings or []),
+        "speaker": qc.get("speaker"),
+        "acoustic": qc.get("acoustic"),
     }
+
+
+def word_times(audio: SegmentAudio) -> list[list[int]] | None:
+    return ((audio.qc or {}).get("asr") or {}).get("times") or None
 
 
 def build_manifest(project: Project, parts: list[Part], voice_name: str | None, out_wav: Path | None) -> dict[str, Any]:
@@ -75,6 +82,11 @@ def build_manifest(project: Project, parts: list[Part], voice_name: str | None, 
             "qc": part.qc_state,
             "qc_detail": part.qc_detail,
         })
+        if part.times:
+            # 每个字（数字、字母串）在整篇里的起止秒数，来自 ASR 回检的时间戳，可做逐字字幕
+            segments[-1]["words"] = [
+                {"text": seg.text[a:b], "start": round(start + t0 / 1000, 3), "end": round(min(start + t1 / 1000, end), 3)}
+                for a, b, t0, t1 in part.times]
     out_sections = []
     for s in sections:
         own = [x for x in segments if x["section"] == s.index]
@@ -113,17 +125,65 @@ def build_manifest(project: Project, parts: list[Part], voice_name: str | None, 
 _SPLIT_RE = re.compile(r"(?<=[，、；：,;:。！？!?])")
 
 
-def _cue_lines(text: str) -> list[str]:
-    """一段字幕文字按句内标点拆成不超过 SUBTITLE_MAX_CHARS 的几条；去掉句末标点。"""
-    pieces, cur = [], ""
-    for chunk in (c for c in _SPLIT_RE.split(text.strip()) if c):
+def _chunks(text: str) -> list[str]:
+    return [c for c in _SPLIT_RE.split(text.strip()) if c]
+
+
+def _cue_groups(text: str) -> list[tuple[str, int]]:
+    """一段字幕文字按句内标点拆成不超过 SUBTITLE_MAX_CHARS 的几条：[(文字, 用了几个标点小句)]，去掉句末标点。"""
+    groups: list[tuple[str, int]] = []
+    cur, n = "", 0
+    for chunk in _chunks(text):
         if cur and len(cur) + len(chunk) > SUBTITLE_MAX_CHARS:
-            pieces.append(cur)
-            cur = ""
+            groups.append((cur, n))
+            cur, n = "", 0
         cur += chunk
+        n += 1
     if cur:
-        pieces.append(cur)
-    return [re.sub(r"[，、；：,;:。]+$", "", p).strip() for p in pieces if p.strip()]
+        groups.append((cur, n))
+    return [(re.sub(r"[，、；：,;:。]+$", "", g).strip(), n) for g, n in groups if g.strip()]
+
+
+def _cue_lines(text: str) -> list[str]:
+    return [g for g, _n in _cue_groups(text)]
+
+
+def _cue_boundaries(seg: dict[str, Any], groups: list[tuple[str, int]]) -> list[float] | None:
+    """有逐字时间时，按实际读到的位置切字幕：返回各条（最后一条除外）结束的时刻。
+    原文与朗读文本的标点小句一一对应时才用（数字、公式改了写法，但标点不变）；对不上返回 None。"""
+    words = seg.get("words")
+    spoken = seg.get("spoken_text") or ""
+    if not words or len(groups) < 2 or len(_chunks(spoken)) != len(_chunks(seg["text"])):
+        return None
+    ends, pos = [], 0
+    for chunk in _chunks(spoken):
+        pos += len(chunk)
+        ends.append(pos)  # 每个小句在朗读文本里结束的字符位置
+    spans = _word_spans(seg)
+    bounds, used = [], 0
+    for _text, n in groups[:-1]:
+        used += n
+        # 下一条从下一小句的第一个字开始（中间的停顿算前一条）
+        nxt = next((w for w, (a, _b) in zip(words, spans, strict=True) if a >= ends[used - 1]), None)
+        if nxt is None:
+            return None
+        bounds.append(nxt["start"])
+    edges = [seg["start"], *bounds, seg["end"]]
+    if any(b <= a for a, b in zip(edges, edges[1:], strict=False)):
+        return None  # 时间不单调（识别出了问题）：退回按字数分配
+    return bounds
+
+
+def _word_spans(seg: dict[str, Any]) -> list[tuple[int, int]]:
+    """words 每项在 spoken_text 里的字符区间（按顺序逐个查找）。"""
+    spans, pos = [], 0
+    spoken = seg.get("spoken_text") or ""
+    for w in seg["words"]:
+        a = spoken.find(w["text"], pos)
+        a = pos if a < 0 else a
+        spans.append((a, a + len(w["text"])))
+        pos = a + len(w["text"])
+    return spans
 
 
 def _srt_time(t: float) -> str:
@@ -135,16 +195,22 @@ def _srt_time(t: float) -> str:
 
 
 def build_srt(manifest: dict[str, Any]) -> str:
-    """每段一条或几条字幕，显示原文写法（IBQ、20μA），时间按字数在这一段内分配。"""
+    """每段一条或几条字幕，显示原文写法（IBQ、20μA）。一段拆成几条时，有逐字时间（ASR 回检）就按实际读到的位置切，
+    没有就按字数在这一段内分配。"""
     cues = []
     for seg in manifest["segments"]:
-        lines = _cue_lines(seg["text"])
-        total = sum(len(x) for x in lines) or 1
-        t = seg["start"]
-        for line in lines:
-            end = t + (seg["end"] - seg["start"]) * len(line) / total
-            cues.append((t, end, line))
-            t = end
+        groups = _cue_groups(seg["text"])
+        lines = [g for g, _n in groups]
+        bounds = _cue_boundaries(seg, groups)
+        if bounds is None:
+            total = sum(len(x) for x in lines) or 1
+            bounds, t = [], seg["start"]
+            for line in lines[:-1]:
+                t += (seg["end"] - seg["start"]) * len(line) / total
+                bounds.append(t)
+        edges = [seg["start"], *bounds, seg["end"]]
+        for i, line in enumerate(lines):
+            cues.append((edges[i], edges[i + 1], line))
     return "\n".join(f"{i}\n{_srt_time(a)} --> {_srt_time(b)}\n{text}\n" for i, (a, b, text) in enumerate(cues, 1))
 
 

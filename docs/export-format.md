@@ -59,7 +59,8 @@ DubDesk 把一篇文稿的配音结果导出为**交付包**：一个 zip，包�
 | `segments[].speaker` | 说这段的角色名（对应 `roles[].name`），旁白和讲课为 `null` |
 | `segments[].section` | 所在节的 `index`；原文没有结构标记时为 `null` |
 | `segments[].qc` | 质检结论：`pass` 通过 / `retried` 重试后通过 / `review` 待确认 / `confirmed` 人工已确认 / `unchecked` 未回检 |
-| `segments[].qc_detail` | 质检详情（新增字段，旧版导出没有，读取方应允许缺省）：`asr`（`heard` 识别文字、`status` pass/minor/fail、`error_rate`、`diffs` 差异，未启用回检为 `null`）、`audio_ok`、`attempts` 合成次数、`advice` 重试用完仍未通过时的改法建议、`warnings`、`hints` 多音字等风险提示、`pronunciations` 读音标注、`readings` 读法替换。`diffs[].start/end` 是 `spoken_text` 里的字符位置，`ignored: true` 的是不计入结论的填充音 |
+| `segments[].qc_detail` | 质检详情（新增字段，旧版导出没有，读取方应允许缺省）：`asr`（`heard` 识别文字、`status` pass/minor/fail、`error_rate`、`diffs` 差异，未启用回检为 `null`）、`audio_ok`、`attempts` 合成次数、`advice` 重试用完仍未通过时的改法建议、`warnings`、`hints` 多音字等风险提示、`pronunciations` 读音标注、`readings` 读法替换、`speaker` 与参考录音的说话人相似度（设置里开启后才有）、`acoustic` 声学测量（停顿里的换气声 `breaths`、句末音高变化 `end_pitch`，只记录不参与结论）。`diffs[].start/end` 是 `spoken_text` 里的字符位置，`ignored: true` 的是不计入结论的填充音 |
+| `segments[].words` | 可选：每个字（数字、字母串算一项）在整篇里的起止秒数 `{text, start, end}`，`text` 取自 `spoken_text`。来自 ASR 回检的时间戳，读错、漏读的字按前后插值；未启用回检时没有这一项。可做逐字字幕。一段拆成几条字幕时，`subtitles.srt` 也按它切换 |
 | `sections` | 原文中独占一行的 `【…】` 标记（如 `【第 3 页】`）切出的节，见下文 |
 
 ### 节（sections）：按页时间轴

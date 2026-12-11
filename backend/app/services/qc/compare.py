@@ -105,3 +105,53 @@ def compare(expected: str, heard: str) -> Comparison:
     else:
         status = "minor"
     return Comparison(status, round(rate, 3), diffs)
+
+
+def align_times(expected: str, heard: str, stamps: list[list[int]]) -> list[list[int]]:
+    """把 ASR 每个词的起止时间对到朗读文本上：返回 [[起始字符, 结束字符, 起 ms, 止 ms], ...]，按朗读文本顺序。
+
+    ASR 的词（「我 爸 ICU」）与 stamps 一一对应；词内按字数均分时间。朗读文本里对不上的字（读错、漏读）
+    按前后对上的字插值，所以每个字都有时间。词数与 stamps 数对不上时返回空列表。"""
+    words = heard.split()
+    if not words or len(words) != len(stamps):
+        return []
+    # heard 里每个字符的时间
+    char_time: dict[int, tuple[float, float]] = {}
+    pos = 0
+    for w, (t0, t1) in zip(words, stamps, strict=True):
+        pos = heard.index(w, pos)
+        for k in range(len(w)):
+            char_time[pos + k] = (t0 + (t1 - t0) * k / len(w), t0 + (t1 - t0) * (k + 1) / len(w))
+        pos += len(w)
+    exp, got = tokenize(expected), tokenize(heard)
+    if not exp or not got:
+        return []
+    got_t = [(char_time[t.start][0], char_time[t.end - 1][1]) for t in got]
+    times: list[tuple[float, float] | None] = [None] * len(exp)
+    matcher = difflib.SequenceMatcher(None, [t.sound for t in exp], [t.sound for t in got], autojunk=False)
+    for block in matcher.get_matching_blocks():
+        for k in range(block.size):
+            times[block.a + k] = got_t[block.b + k]
+    # 对不上的字：在前后已知时间之间均分
+    known = [i for i, t in enumerate(times) if t is not None]
+    if not known:
+        return []
+    for i in range(len(exp)):
+        if times[i] is not None:
+            continue
+        prev = max((k for k in known if k < i), default=None)
+        nxt = min((k for k in known if k > i), default=None)
+        a = times[prev][1] if prev is not None else got_t[0][0]
+        b = times[nxt][0] if nxt is not None else got_t[-1][1]
+        lo = prev if prev is not None else -1
+        hi = nxt if nxt is not None else len(exp)
+        span = (b - a) / (hi - lo - 1)
+        times[i] = (a + span * (i - lo - 1), a + span * (i - lo))
+    # 同一段数字（「20」拆成几个读音）合并成一项
+    out: list[list[int]] = []
+    for t, (t0, t1) in zip(exp, times, strict=True):  # type: ignore[misc]
+        if out and out[-1][0] == t.start and out[-1][1] == t.end:
+            out[-1][3] = int(round(t1))
+        else:
+            out.append([t.start, t.end, int(round(t0)), int(round(t1))])
+    return out

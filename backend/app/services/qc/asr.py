@@ -6,6 +6,7 @@ import logging
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 from app.core.config import get_settings
 from app.engines.subprocess_engine import HOSTS_DIR, HostProcess
@@ -45,10 +46,22 @@ class ASRProcess(HostProcess):
         return env
 
     def transcribe(self, audio_path: Path) -> str:
+        return self.transcribe_full(audio_path)["text"]
+
+    def transcribe_full(self, audio_path: Path) -> dict[str, Any]:
+        """识别文字和每个词的起止时间：{"text": "我 爸 ICU", "timestamp": [[起, 止], ...]}（毫秒）。"""
+        res = self._call("transcribe", audio_path)
+        return {"text": str(res.get("text", "")), "timestamp": list(res.get("timestamp") or [])}
+
+    def embed(self, audio_path: Path) -> list[float]:
+        """说话人向量；第一次调用时宿主才加载 CAM++。"""
+        return [float(v) for v in self._call("embed", audio_path).get("embedding") or []]
+
+    def _call(self, cmd: str, audio_path: Path) -> dict[str, Any]:
         if not self.loaded:
             self.load()
         try:
-            return str(self.call("transcribe", audio=str(Path(audio_path).resolve())).get("text", ""))
+            return self.call(cmd, audio=str(Path(audio_path).resolve()))
         finally:
             self.last_used = time.monotonic()
 

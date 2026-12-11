@@ -423,6 +423,14 @@ onBeforeUnmount(() => {
         <hr />
         <div class="setting">
           <div>
+            <h3>说话人相似度</h3>
+            <p class="muted small">回检时比较合成音频和参考录音像不像同一个人，偏低的片段提醒试听（音色跑偏）。需要先开启 ASR 回检；第一次使用会下载约 28 MB 的模型；不足 1 秒的短句不比较。</p>
+          </div>
+          <label class="switch"><input type="checkbox" :checked="general.qc_speaker_check" :disabled="!general.asr_enabled" aria-label="说话人相似度" @change="save({ qc_speaker_check: ($event.target as HTMLInputElement).checked })" /><span /></label>
+        </div>
+        <hr />
+        <div class="setting">
+          <div>
             <h3>回检不通过时自动重试</h3>
             <p class="muted small">换随机种子重新生成，通过即停，保留最好的一版。字母读两遍这类偶发错误通常一两次就好。</p>
           </div>

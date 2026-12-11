@@ -266,7 +266,9 @@ def check_attempt(session: Session, settings: Settings, audio_id: int) -> dict:
     segment = session.get(Segment, audio.segment_id)
     path = storage_path(settings, audio.processed_path)
     data, sr = processing.read_mono(path)
-    qc, warnings = run_checks(segment.text, data, sr, path)
+    ref = session.get(VoiceReference, audio.reference_id) if audio.reference_id else None
+    reference = (ref.id, storage_path(settings, ref.audio_path)) if ref else None
+    qc, warnings = run_checks(segment.text, data, sr, path, reference)
     if variant := (audio.qc or {}).get("variant"):
         qc["variant"] = variant  # 分级重试换了写法（空格、连字符、停顿），实际文本见 synth_text
     audio.qc = qc

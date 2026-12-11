@@ -87,6 +87,19 @@
             "enum": ["pass", "retried", "review", "confirmed", "unchecked", null],
             "description": "质检结论：通过 / 重试后通过 / 待确认 / 人工已确认 / 未回检"
           },
+          "words": {
+            "type": "array",
+            "description": "可选：每个字（数字、字母串算一项）在整篇里的起止秒数，来自 ASR 回检的时间戳；未启用回检时没有这一项",
+            "items": {
+              "type": "object",
+              "required": ["text", "start", "end"],
+              "properties": {
+                "text": { "type": "string", "description": "spoken_text 里的字" },
+                "start": { "type": "number", "minimum": 0 },
+                "end": { "type": "number", "minimum": 0 }
+              }
+            }
+          },
           "qc_detail": {
             "type": ["object", "null"],
             "description": "质检详情（可选，较新版本才有）：ASR 识别结果与差异、提示、读音标注",
@@ -124,7 +137,21 @@
                   "kind": { "type": "string" }, "text": { "type": "string" }, "note": { "type": "string" } } }
               },
               "pronunciations": { "type": "array", "items": { "type": "object" } },
-              "readings": { "type": "array", "items": { "type": "object" } }
+              "readings": { "type": "array", "items": { "type": "object" } },
+              "speaker": {
+                "type": ["object", "null"],
+                "description": "与参考录音的说话人相似度（设置里开启后才有）",
+                "properties": { "similarity": { "type": "number" }, "reference_id": { "type": "integer" } }
+              },
+              "acoustic": {
+                "type": ["object", "null"],
+                "description": "声学测量，只记录不参与结论：停顿里的换气声、句末音高变化（半音）",
+                "properties": {
+                  "breaths": { "type": "array", "items": { "type": "object", "properties": {
+                    "at": { "type": "number" }, "seconds": { "type": "number" }, "level_db": { "type": "number" } } } },
+                  "end_pitch": { "type": ["number", "null"] }
+                }
+              }
             }
           }
         }

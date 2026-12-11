@@ -78,11 +78,11 @@ class _FakeASR:
         return self.replies.pop(0) if self.replies else ""
 
 
-def _project(client, text):
+def _project(client, text, voice_id=None):
     voice = client.get("/api/v1/voices").json()
     project = client.post(
         "/api/v1/projects",
-        json={"title": "质检", "voice_id": voice[0]["id"] if voice else None,
+        json={"title": "质检", "voice_id": voice_id or (voice[0]["id"] if voice else None),
               "segments": [{"text": text, "source_text": text}]},
     ).json()
     return project
@@ -312,3 +312,146 @@ def test_cancel_during_retries_keeps_finished_attempts(client, monkeypatch):
     segs = client.get(f"/api/v1/projects/{project['id']}").json()["segments"]
     assert segs[0]["qc_state"] == "review" and segs[0]["status"] == "done"
     assert all(s["status"] in ("done", "pending") for s in segs)
+
+
+def test_align_times_maps_asr_words_to_spoken_text():
+    from app.services.qc.compare import align_times
+
+    # 实战「送进ICU」：ASR 把 ICU 当一个词、漏了「进」；漏掉的字按前后插值
+    times = align_times("我爸刚被送进I C U。", "我 爸 刚 被 送 ICU",
+                        [[70, 210], [210, 370], [370, 490], [490, 650], [650, 890], [2090, 2725]])
+    assert times[0] == [0, 1, 70, 210]
+    assert times[5] == [5, 6, 890, 2090]  # 「进」
+    assert [t[:2] for t in times[6:]] == [[6, 7], [8, 9], [10, 11]] and times[-1][3] == 2725
+    # 数字按读法比对，「20」两个读音合成一项
+    times = align_times("电流是20毫安", "电 流 是 二 十 毫 安", [[i * 100, i * 100 + 100] for i in range(7)])
+    assert [3, 5, 300, 500] in times
+    assert align_times("电流", "电 流", [[0, 100]]) == []  # 词数和时间对不上
+
+
+def test_acoustic_measures_noise_in_pauses():
+    import numpy as np
+
+    from app.services.qc.acoustic import analyze
+
+    sr = 22050
+    rng = np.random.default_rng(0)
+    t = np.arange(int(sr * 0.6)) / sr
+    voice = (0.3 * np.sin(2 * np.pi * 180 * t) + 0.15 * np.sin(2 * np.pi * 360 * t)).astype(np.float32)
+    quiet = np.zeros(int(sr * 0.4), dtype=np.float32)
+    clean = np.concatenate([quiet[:800], voice, quiet, voice])
+    assert analyze(clean, sr)["breaths"] == []
+    # 停顿里加一段嘶嘶的高频噪声（模拟倒吸气）
+    hiss = np.diff(rng.normal(0, 0.01, len(quiet) + 1)).astype(np.float32)
+    noisy = np.concatenate([quiet[:800], voice, hiss, voice])
+    [b] = analyze(noisy, sr)["breaths"]
+    assert 0.6 <= b["at"] <= 0.75 and b["seconds"] >= 0.2 and b["level_db"] > -32
+
+
+class _FullASR:
+    """带时间戳和说话人向量的假 ASR。"""
+
+    def __init__(self, text, stamps, sim=0.9):
+        self.text, self.stamps, self.sim = text, stamps, sim
+        self.embeds = []
+
+    def transcribe_full(self, _path):
+        return {"text": self.text, "timestamp": self.stamps}
+
+    def transcribe(self, path):
+        return self.transcribe_full(path)["text"]
+
+    def embed(self, path):
+        import math
+
+        self.embeds.append(str(path))
+        if "voices" in str(path).replace("\\", "/"):
+            return [1.0, 0.0]
+        return [self.sim, math.sqrt(1 - self.sim ** 2)]
+
+
+def test_word_times_go_to_manifest_and_subtitles(client, monkeypatch):
+    from app.services import export
+    from app.services.qc import asr
+
+    text = "今天我们学习，交流调压电路。"
+    words = "今 天 我 们 学 习 交 流 调 压 电 路".split()
+    # 前半句读得很快（每字 50 ms），后半句很慢（每字 300 ms），中间停顿 1 秒
+    stamps, t = [], 0
+    for i, _w in enumerate(words):
+        d = 50 if i < 6 else 300
+        if i == 6:
+            t += 1000
+        stamps.append([t, t + d])
+        t += d
+    monkeypatch.setattr(asr, "get_asr", lambda: _FullASR(" ".join(words), stamps))
+    monkeypatch.setattr(export, "SUBTITLE_MAX_CHARS", 6)  # 拆成两条字幕
+    project = _project(client, text)
+    job = client.post(f"/api/v1/projects/{project['id']}/generate", json={}).json()
+    wait_job(client, job["id"])
+    seg = client.get(f"/api/v1/projects/{project['id']}").json()["segments"][0]
+    assert seg["current_audio"]["qc"]["asr"]["times"][0] == [0, 1, 0, 50]
+    assert "acoustic" in seg["current_audio"]["qc"]
+
+    m = client.get(f"/api/v1/projects/{project['id']}/timeline").json()
+    import jsonschema
+
+    from tests.test_export import SCHEMA
+
+    jsonschema.validate(m, SCHEMA)
+    s0 = m["segments"][0]
+    assert [w["text"] for w in s0["words"]] == words
+    assert s0["words"][6]["start"] == round(s0["start"] + 1.3, 3)
+    # 第二条字幕从「交」真正开始读的时刻开始，而不是按字数平分
+    srt = export.build_srt(m)
+    second = srt.split("\n\n")[1].splitlines()
+    assert second[2] == "交流调压电路"
+    assert second[1].startswith(export._srt_time(s0["start"] + 1.3))
+
+
+def test_speaker_similarity(client, monkeypatch):
+    from app.core.config import get_settings
+    from app.services.qc import asr, check
+    from tests.test_ops import _voice
+
+    voice = _voice(client)
+    check._ref_embeddings.clear()
+    text = "今天我们学习交流调压电路"
+    fake = _FullASR(" ".join(text), [[i * 100, i * 100 + 100] for i in range(len(text))], sim=0.3)
+    monkeypatch.setattr(asr, "get_asr", lambda: fake)
+    # 默认关闭：不算相似度
+    project = _project(client, text, voice["id"])
+    wait_job(client, client.post(f"/api/v1/projects/{project['id']}/generate", json={}).json()["id"])
+    seg = client.get(f"/api/v1/projects/{project['id']}").json()["segments"][0]
+    assert "speaker" not in seg["current_audio"]["qc"] and not fake.embeds
+    # 开启后：相似度偏低，提醒试听；参考录音的向量只算一次
+    monkeypatch.setattr(get_settings(), "qc_speaker_check", True)
+    for _ in range(2):
+        project = _project(client, text, voice["id"])
+        wait_job(client, client.post(f"/api/v1/projects/{project['id']}/generate", json={}).json()["id"])
+    seg = client.get(f"/api/v1/projects/{project['id']}").json()["segments"][0]
+    assert seg["current_audio"]["qc"]["speaker"]["similarity"] == 0.3
+    assert any(w.startswith("试听：") and "相似度" in w for w in seg["current_audio"]["warnings"])
+    from app.api.projects import needs_listening
+    from app.schemas import SegmentOut
+
+    assert needs_listening(SegmentOut.model_validate(seg))  # 音频上的「试听：」提醒也算需要试听
+    assert sum("voices" in p.replace("\\", "/") for p in fake.embeds) == 1
+    m = client.get(f"/api/v1/projects/{project['id']}/timeline").json()
+    assert m["segments"][0]["qc_detail"]["speaker"]["similarity"] == 0.3
+
+
+def test_speaker_similarity_skips_short_audio(monkeypatch, tmp_path):
+    import numpy as np
+
+    from app.core.config import get_settings
+    from app.services.qc import asr, check
+
+    fake = _FullASR("吱", [[0, 300]], sim=0.1)
+    monkeypatch.setattr(asr, "get_asr", lambda: fake)
+    monkeypatch.setattr(get_settings(), "qc_speaker_check", True)
+    sr = 22050
+    short = (0.3 * np.sin(2 * np.pi * 200 * np.arange(int(sr * 0.5)) / sr)).astype(np.float32)
+    qc, warnings = check.run_checks("吱", short, sr, tmp_path / "a.wav", (1, tmp_path / "ref.wav"))
+    assert qc["speaker"]["similarity"] is None and "不足 1 秒" in qc["speaker"]["skipped"]
+    assert not fake.embeds and not any("相似度" in w for w in warnings)

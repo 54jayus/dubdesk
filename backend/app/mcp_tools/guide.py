@@ -88,11 +88,12 @@ review 的片段可能带 advice（按差异给出的改法建议），优先照
 生僻词读错（谵 → 奇）用 readings 换同音字，不要改原文；中文紧接字母缩写时吞字（「送进ICU」），可改写成「送进了ICU」。
 字母串的差异先让用户试听确认：ASR 对逐个念的字母不准（会把 D 听成「地」），差异不一定是真错。
 ASR 查不出声调错误，hints 里的多音字提示需要人工试听确认。
+说话人相似度偏低（「试听：和参考录音的说话人相似度偏低」）表示音色可能跑偏，让用户试听，不行就重新 generate。
 片段带 audio_stale 表示改过还没重新生成，先 generate 再导出。
 
 # 导出（export_package）
 全部片段生成后可导出交付包：整篇音频 audio.wav + 按页时间轴 manifest.json + 字幕 subtitles.srt + 分段音频（格式见 DubDesk 仓库 docs/export-format.md）。
-manifest 每段的 qc_detail 带 ASR 识别结果、差异（位置相对 spoken_text）、提示和读音标注，下游可据此自动拦截可疑的句子。
+manifest 每段的 words 是每个字在整篇里的起止秒数（来自 ASR，可做逐字字幕），qc_detail 带 ASR 识别结果、差异（位置相对 spoken_text）、提示和读音标注，下游可据此自动拦截可疑的句子。
 返回 download_url（一次性链接，24 小时内直接 GET，不需要令牌，如 curl -o 标题_交付包.zip 地址；也可以发给用户在浏览器里打开）和服务端路径 server_path（与 DubDesk 同一台电脑时可直接读）。
 返回里有 needs_listening 时，说明还有片段没人工试听，交给用户前要提醒；有改过没重新生成的片段时会拒绝导出，用户同意用旧音频才传 allow_stale=true。""",
 }

@@ -48,6 +48,8 @@ class Settings(BaseSettings):
     asr_device: str = "cpu"
     # 未通过回检时自动换随机种子重试一次
     qc_auto_retry: bool = True
+    qc_speaker_check: bool = False  # 用 CAM++ 比较合成音频和参考录音的说话人相似度（首次使用下载约 30 MB）
+    speaker_min_similarity: float = 0.6  # 低于这个提醒「音色可能跑偏」，校准见 docs/engines/funasr.md
     qc_max_retries: int = 3  # 回检不通过时最多换几次种子重试
 
     # 引擎空闲多少分钟后卸载、释放显存（下次生成时自动重新加载）；0 表示不卸载

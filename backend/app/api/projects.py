@@ -110,7 +110,8 @@ def needs_listening(seg: SegmentOut) -> bool:
     """与网页「需要试听」一致（frontend/src/api/client.ts needsListening）。"""
     return bool(seg.current_audio_id) and not seg.qc_ack and not seg.audio_stale and (
         seg.qc_state in ("review", "unchecked") or bool(seg.hints)
-        or any(w.startswith(UNHINTED_LOCK_PREFIX) for w in seg.warnings))
+        or any(w.startswith(UNHINTED_LOCK_PREFIX) for w in seg.warnings)
+        or any(w.startswith(UNHINTED_LOCK_PREFIX) for w in (seg.current_audio.warnings if seg.current_audio else [])))
 
 
 def _list_item(session: Session, p: Project) -> ProjectListItem:
@@ -530,7 +531,8 @@ def _export_parts(session: Session, p: Project) -> list[export_service.Part]:
             missing.append(seg.idx + 1)
             continue
         part = export_service.Part(seg, settings.storage_dir / audio.processed_path, _qc_state(seg, audio),
-                                   qc_detail=export_service.qc_detail(seg, audio))
+                                   qc_detail=export_service.qc_detail(seg, audio),
+                                   times=export_service.word_times(audio))
         if seg.role_id and (role := session.get(Role, seg.role_id)):
             voice = session.get(Voice, role.voice_id) if role.voice_id else None
             part.speaker = role.name
