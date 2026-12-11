@@ -54,6 +54,8 @@ watch(
 )
 
 const spokenDiffers = computed(() => props.segment.text !== (props.segment.source_text || props.segment.text))
+// 自动重试用完仍未通过时，服务端按差异给出的改法建议
+const advice = computed(() => (props.segment.current_audio?.qc?.advice ?? []) as string[])
 const asr = computed(() => (props.segment.current_audio?.qc?.asr ?? null) as null | { status: string; text: string; diffs: QCDiff[] })
 const diffs = computed(() => asr.value?.diffs ?? [])
 const pieces = computed(() => buildSegmentPieces(props.segment.text, props.segment.hints ?? [], diffs.value))
@@ -275,7 +277,7 @@ async function markHeard(): Promise<boolean> {
 
 defineExpose({ playAudio, showNewVersion, togglePlay, markHeard })
 
-const VERSION_QC: Record<string, string> = { pass: '回检通过', minor: '回检有单字差异', fail: '回检未通过', unchecked: '未回检' }
+const VERSION_QC: Record<string, string> = { pass: '回检通过', minor: '回检有单字差异', fail: '回检未通过', unchecked: '未回检', pending: '回检中' }
 
 function versionQC(v: SegmentAudio) {
   const qc = (v.qc ?? {}) as { status?: string; asr?: { text?: string } | null }
@@ -365,6 +367,9 @@ const fmtTime = (s: string) => new Date(s).toLocaleTimeString('zh-CN', { hour12:
       <button v-if="segment.qc_state === 'review'" class="btn small" :disabled="locked" title="试听后确认没问题" @click="markListened(true)">确认无误</button>
       <button v-else class="btn small link" :disabled="locked" @click="patch({ qc_ack: false })">撤销确认</button>
     </div>
+    <ul v-if="segment.qc_state === 'review' && advice.length" class="qc small muted" aria-label="改法建议">
+      <li v-for="tip in advice" :key="tip">{{ tip }}</li>
+    </ul>
 
     <!-- 没有读音标注时整行不占地方，「+ 标注读音」放到下方按钮里 -->
     <div v-if="segment.pronunciations.length || addingPron" class="row small prons">

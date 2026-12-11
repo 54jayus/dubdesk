@@ -186,3 +186,129 @@ def test_generation_without_asr_is_unchecked(client):
     project = client.get(f"/api/v1/projects/{project['id']}").json()
     assert project["segments"][0]["qc_state"] == "unchecked"
     assert project["qc_summary"]["unchecked"] == 1
+
+
+def test_text_variants_for_letter_boundaries():
+    from app.services.qc.retry import advice, next_attempt, text_variants
+
+    text = "病人被送进I C U观察"
+    missing = {"type": "missing", "start": 4, "end": 5, "expected": "进", "heard": ""}
+    assert text_variants(text, [missing]) == [
+        ("space", "病人被送进 I C U 观察"), ("hyphen", "病人被送进I-C-U观察"), ("pause", "病人被送进，I C U观察")]
+    # 汉字读错与字母无关：换写法帮不上，只换种子
+    assert text_variants("医生把病人推到了门外", [{"type": "changed", "start": 9, "end": 10}]) == []
+    # 第 1 次重试只换种子，之后依次换写法，写法用完再只换种子
+    history = [{"status": "minor", "asr": {"diffs": [missing]}}]
+    assert next_attempt(text, history, 1) == (text, None)
+    assert next_attempt(text, history, 2) == ("病人被送进 I C U 观察", "space")
+    assert next_attempt(text, history, 5) == (text, None)
+    # 交给人工时的建议
+    tips = advice("医生把病人推到了门外", {"asr": {"diffs": [
+        {"type": "changed", "start": 9, "end": 10, "expected": "外", "heard": "卫"}]}})
+    assert "readings" in tips[0]
+    assert "送进了ICU" in advice(text, history[0])[-1]
+
+
+class _SegASR:
+    """按片段回答的假 ASR：流水线里各段的回检顺序不固定，按音频路径里的片段编号取答案。"""
+
+    def __init__(self, replies: dict[str, list[str]]):
+        self.replies = replies
+        self.calls: list[str] = []
+
+    def transcribe(self, path):
+        import re
+
+        sid = re.search(r"[\\/]s(\d+)[\\/]", str(path)).group(1)
+        key = next(k for k in self.replies if k == sid)
+        self.calls.append(key)
+        queue_ = self.replies[key]
+        return queue_.pop(0) if len(queue_) > 1 else queue_[0]
+
+
+def test_pipeline_retries_with_text_variant_and_keeps_order(client, monkeypatch):
+    """多段一起生成：每段各自重试，第 2 次重试起换写法；所有段都有结论后任务才完成。"""
+    from app.core.config import get_settings
+    from app.services.qc import asr
+
+    monkeypatch.setattr(get_settings(), "qc_max_retries", 3)
+    voice = client.get("/api/v1/voices").json()
+    texts = ["病人被送进I C U观察", "今天我们学习交流调压电路", "医生把病人推到了门外等候区"]
+    project = client.post("/api/v1/projects", json={
+        "title": "流水线", "voice_id": voice[0]["id"] if voice else None,
+        "segments": [{"text": t, "source_text": t} for t in texts]}).json()
+    ids = [str(s["id"]) for s in project["segments"]]
+    fake = _SegASR({
+        # 第 1 段：前两次吞掉「进」，换成空格写法后读对
+        ids[0]: ["病人被送I C U观察", "病人被送I C U观察", "病人被送进I C U观察"],
+        ids[1]: ["今天我们学习交流调压电路"],
+        # 第 3 段：一直读错，用完次数交给人工，并带上建议
+        ids[2]: ["医生把病人推到了门卫等候区"],
+    })
+    monkeypatch.setattr(asr, "get_asr", lambda: fake)
+    job = client.post(f"/api/v1/projects/{project['id']}/generate", json={}).json()
+    job = wait_job(client, job["id"])
+    assert job["status"] == "completed" and job["done"] == 3
+
+    segs = client.get(f"/api/v1/projects/{project['id']}").json()["segments"]
+    assert [s["qc_state"] for s in segs] == ["retried", "pass", "review"]
+    first = segs[0]["current_audio"]
+    assert first["qc"]["variant"] == "space" and first["synth_text"] == "病人被送进 I C U 观察"
+    assert first["qc"]["attempts"] == 3 and "asr_seconds" in first["qc"]
+    assert fake.calls.count(ids[2]) == 4  # 首次 + 3 次重试
+    assert segs[2]["current_audio"]["qc"]["advice"]
+    # 回检时按片段原本的朗读文本比对；所有版本都留在历史里，没有停在「回检中」的
+    versions = client.get(f"/api/v1/segments/{segs[0]['id']}/versions").json()
+    assert len(versions) == 3 and all(v["qc"]["status"] != "pending" for v in versions)
+    m = client.get(f"/api/v1/projects/{project['id']}/timeline").json()
+    assert m["segments"][2]["qc_detail"]["advice"]
+
+
+def test_cancel_during_retries_keeps_finished_attempts(client, monkeypatch):
+    """取消时：等着重试的片段不再重试，用已有版本收尾；还没开始的片段取消。"""
+    import threading
+
+    from app.core.db import session_scope
+    from app.engines.mock import MockEngine
+    from app.models import Job
+    from app.services.qc import asr
+
+    # 第 2 段等第 1 段回检（并取消任务）后才合成，否则假引擎太快，取消前所有段都已开始
+    cancelled = threading.Event()
+    synth_calls = []
+    orig = MockEngine.synthesize
+
+    def gated(self, req):
+        synth_calls.append(1)
+        if len(synth_calls) == 2:
+            cancelled.wait(5)
+        return orig(self, req)
+
+    monkeypatch.setattr(MockEngine, "synthesize", gated)
+
+    class CancelOnFirst:
+        def __init__(self):
+            self.calls = 0
+
+        def transcribe(self, _path):
+            self.calls += 1
+            if self.calls == 1:
+                with session_scope() as s:
+                    s.get(Job, job_id).status = "cancelled"
+                cancelled.set()
+            return "今天学习"  # 漏字，本来要重试
+
+    voice = client.get("/api/v1/voices").json()
+    project = client.post("/api/v1/projects", json={
+        "title": "取消", "voice_id": voice[0]["id"] if voice else None,
+        "segments": [{"text": t, "source_text": t} for t in ["今天我们学习交流调压电路"] * 4]}).json()
+    fake = CancelOnFirst()
+    monkeypatch.setattr(asr, "get_asr", lambda: fake)
+    job_id = client.post(f"/api/v1/projects/{project['id']}/generate", json={}).json()["id"]
+    job = wait_job(client, job_id)
+    assert job["status"] == "cancelled"
+    statuses = [i["status"] for i in job["items"]]
+    assert statuses == ["done", "done", "cancelled", "cancelled"]
+    segs = client.get(f"/api/v1/projects/{project['id']}").json()["segments"]
+    assert segs[0]["qc_state"] == "review" and segs[0]["status"] == "done"
+    assert all(s["status"] in ("done", "pending") for s in segs)

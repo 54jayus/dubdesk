@@ -44,6 +44,7 @@ def qc_detail(seg: Segment, audio: SegmentAudio) -> dict[str, Any]:
                 "diffs": asr.get("diffs") or []} if asr else None,
         "audio_ok": qc.get("audio_ok", True),
         "attempts": qc.get("attempts", 1),
+        "advice": list(qc.get("advice") or []),
         "warnings": list(dict.fromkeys([*(audio.warnings or []), *(seg.warnings or [])])),
         "hints": [{"kind": h["kind"], "text": h["text"], "note": h["note"]}
                   for h in risk_hints(seg.text, seg.pronunciations)],

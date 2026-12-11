@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +26,9 @@ def run_checks(text: str, audio: np.ndarray, sr: int, wav_path: Path) -> tuple[d
     proc = asr_mod.get_asr()
     if proc is not None and not severe:
         try:
+            t0 = time.perf_counter()
             heard = proc.transcribe(wav_path)
+            result["asr_seconds"] = round(time.perf_counter() - t0, 3)  # 用来看回检占了多少时间
             cmp = compare(text, heard)
             result["asr"] = {
                 "status": cmp.status, "text": heard, "error_rate": cmp.error_rate, "diffs": cmp.diffs,

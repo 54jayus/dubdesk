@@ -6,7 +6,7 @@ import hashlib
 import json
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from sqlalchemy import func, select
@@ -17,6 +17,7 @@ from app.engines.base import EngineCapabilities, Pronunciation, SynthesisRequest
 from app.engines.registry import get_manager
 from app.models import Job, JobItem, Project, Role, Segment, SegmentAudio, Voice, VoiceReference
 from app.services.audio import processing
+from app.services.qc import retry as retry_mod
 from app.services.qc.check import run_checks, score
 from app.services.roles import missing_voices, voice_for
 
@@ -120,7 +121,7 @@ def audio_stale(session: Session, settings: Settings, segment: Segment, audio: S
     return key is not None and key != audio.cache_key
 
 
-# 这些质检结论会换种子重试；重试后仍是这两种就交给人工（见 api/projects._qc_state）
+# 这些质检结论会重试（先换种子，再换写法，见 qc/retry.py）；重试后仍是这两种就交给人工（见 api/projects._qc_state）
 RETRY_STATUSES = ("fail", "minor")
 
 
@@ -130,7 +131,23 @@ class SynthesisOutcome:
     cached: bool
 
 
-def synthesize_segment(session: Session, settings: Settings, segment: Segment, force: bool = False) -> SynthesisOutcome:
+@dataclass
+class SynthesisPlan:
+    """一个片段这次要合成：各次尝试共用的设置。合成和质检分步进行，生成队列可以让 GPU 合成下一段的同时回检这一段。"""
+    segment_id: int
+    engine_id: str
+    key: str
+    apply_speed: bool
+    ref_id: int | None
+    request: SynthesisRequest  # 第 0 次尝试的请求；重试时换 seed 和 text
+    base_seed: int
+    max_retries: int
+
+
+def prepare_segment(
+    session: Session, settings: Settings, segment: Segment, force: bool = False,
+) -> SynthesisOutcome | SynthesisPlan:
+    """检查能否合成，有可用的缓存就直接用（返回 SynthesisOutcome），否则返回合成计划。"""
     project: Project = segment.project
     engine_id = project.engine_id or settings.default_engine
     manager = get_manager()
@@ -165,7 +182,7 @@ def synthesize_segment(session: Session, settings: Settings, segment: Segment, f
             a for a in session.scalars(
                 select(SegmentAudio).where(SegmentAudio.segment_id == segment.id, SegmentAudio.cache_key == key)
             ).all()
-            if storage_path(settings, a.processed_path).exists()
+            if storage_path(settings, a.processed_path).exists() and (a.qc or {}).get("status") != "pending"
         ]
         if cached:
             best = min(reversed(cached), key=lambda a: score(a.qc))
@@ -178,8 +195,6 @@ def synthesize_segment(session: Session, settings: Settings, segment: Segment, f
     seed = session.scalar(
         select(func.count()).select_from(SegmentAudio).where(SegmentAudio.segment_id == segment.id)
     ) or 0
-
-    engine = manager.acquire(engine_id)
     req = SynthesisRequest(
         text=segment.text,
         reference_audio=storage_path(settings, ref.audio_path) if ref else None,
@@ -195,64 +210,106 @@ def synthesize_segment(session: Session, settings: Settings, segment: Segment, f
         emo_vector=list(segment.emo_vector) if segment.emo_vector else None,
         emo_text=segment.emo_text or "",
     )
-    audio = _synthesize_once(session, settings, segment, engine, req, key, apply_speed, ref)
-    retries = settings.qc_max_retries if settings.qc_auto_retry else 0
-    if retries and audio.qc.get("status") in RETRY_STATUSES:
-        # 未通过质检（含单字差异 minor）：换随机种子重新合成，直到通过或用完次数，保留最好的版本（所有版本都留在历史里）。
-        # 字母读两遍这类偶发错误，换一两次种子通常就好；每次都不过多半是系统性问题，交给人工改写。
-        tries = [audio]
-        for n in range(1, retries + 1):
-            req.seed = seed + n
-            tries.append(_synthesize_once(session, settings, segment, engine, req, key, apply_speed, ref))
-            if tries[-1].qc.get("status") not in RETRY_STATUSES:
-                break
-        audio = min(tries, key=lambda a: score(a.qc))
-        audio.qc = {**audio.qc, "retried": True, "attempts": len(tries)}
-    segment.current_audio_id = audio.id
-    segment.qc_ack = False
-    segment.status = "done"
-    return SynthesisOutcome(audio, False)
+    return SynthesisPlan(
+        segment_id=segment.id, engine_id=engine_id, key=key, apply_speed=apply_speed, ref_id=ref.id if ref else None,
+        request=req, base_seed=seed, max_retries=settings.qc_max_retries if settings.qc_auto_retry else 0,
+    )
 
 
-def _synthesize_once(
-    session: Session, settings: Settings, segment: Segment, engine, req: SynthesisRequest,  # noqa: ANN001
-    key: str, apply_speed: bool, ref: VoiceReference | None,
+def synthesize_attempt(
+    session: Session, settings: Settings, plan: SynthesisPlan, attempt: int, text: str | None = None,
+    variant: str | None = None,
 ) -> SegmentAudio:
+    """第 attempt 次合成（0 为首次），保存为一个版本，质检结论先记为 pending，由 check_attempt 补上。"""
+    segment = session.get(Segment, plan.segment_id)
+    engine = get_manager().acquire(plan.engine_id)
+    req = replace(plan.request, seed=plan.base_seed + attempt, text=text or plan.request.text)
     t0 = time.perf_counter()
     result = engine.synthesize(req)
     synth_seconds = round(time.perf_counter() - t0, 3)
     get_manager().touch(engine.id)
 
-    rel_dir = Path("audio") / f"p{segment.project.id}" / f"s{segment.id}"
+    rel_dir = Path("audio") / f"p{segment.project_id}" / f"s{segment.id}"
     name = uuid.uuid4().hex[:12]
     raw_rel = (rel_dir / f"{name}_raw.wav").as_posix()
     proc_rel = (rel_dir / f"{name}.wav").as_posix()
     processing.write_wav(storage_path(settings, raw_rel), result.audio, result.sample_rate)
 
     processed = processing.postprocess(
-        result.audio, result.sample_rate, speed=segment.speed, apply_speed=apply_speed,
+        result.audio, result.sample_rate, speed=segment.speed, apply_speed=plan.apply_speed,
         target_lufs=settings.target_lufs, peak_dbfs=settings.peak_dbfs,
     )
     processing.write_wav(storage_path(settings, proc_rel), processed, result.sample_rate)
 
-    qc, warnings = run_checks(segment.text, processed, result.sample_rate, storage_path(settings, proc_rel))
+    warnings: list[str] = []
     if segment.pronunciations and not result.applied.get("pinyin", False):
         words = "、".join(p["word"] for p in segment.pronunciations)
         warnings.append(f"当前引擎不支持读音控制，请试听确认：{words}")
-
     applied = dict(result.applied)
-    if apply_speed:
+    if plan.apply_speed:
         applied["speed_post"] = True
     audio = SegmentAudio(
-        segment_id=segment.id, cache_key=key, engine_id=engine.id, engine_version=engine.version,
-        reference_id=ref.id if ref else None, seed=req.seed, synth_text=result.synth_text or segment.text,
+        segment_id=segment.id, cache_key=plan.key, engine_id=engine.id, engine_version=engine.version,
+        reference_id=plan.ref_id, seed=req.seed, synth_text=result.synth_text or req.text,
         raw_path=raw_rel, processed_path=proc_rel, duration=len(processed) / result.sample_rate,
-        applied=applied, warnings=warnings, qc=qc, synth_seconds=synth_seconds,
+        applied=applied, warnings=warnings, qc={"status": "pending", **({"variant": variant} if variant else {})}, synth_seconds=synth_seconds,
         emo_vector=[round(v, 4) for v in result.emo_vector] if result.emo_vector else None,
     )
     session.add(audio)
     session.flush()
     return audio
+
+
+def check_attempt(session: Session, settings: Settings, audio_id: int) -> dict:
+    """对一个版本做质检（音频指标 + ASR 回检），按片段的朗读文本比对（换过写法也一样）。"""
+    audio = session.get(SegmentAudio, audio_id)
+    segment = session.get(Segment, audio.segment_id)
+    path = storage_path(settings, audio.processed_path)
+    data, sr = processing.read_mono(path)
+    qc, warnings = run_checks(segment.text, data, sr, path)
+    if variant := (audio.qc or {}).get("variant"):
+        qc["variant"] = variant  # 分级重试换了写法（空格、连字符、停顿），实际文本见 synth_text
+    audio.qc = qc
+    audio.warnings = [*(audio.warnings or []), *warnings]
+    return qc
+
+
+def next_attempt(plan: SynthesisPlan, history: list[dict]) -> tuple[int, str, str | None] | None:
+    """看此前各次的质检结果，决定要不要再试：返回 (第几次, 文本, 写法名称)，不用再试返回 None。"""
+    done = len(history)
+    if history[-1].get("status") not in RETRY_STATUSES or done > plan.max_retries:
+        return None
+    text, variant = retry_mod.next_attempt(plan.request.text, history, done)
+    return done, text, variant
+
+
+def finish_segment(session: Session, plan: SynthesisPlan, audio_ids: list[int]) -> SynthesisOutcome:
+    """各次尝试都质检完：挑最好的版本作为当前版本（所有版本都留在历史里）。"""
+    segment = session.get(Segment, plan.segment_id)
+    tries = [session.get(SegmentAudio, i) for i in audio_ids]
+    audio = min(tries, key=lambda a: score(a.qc))
+    if len(tries) > 1:
+        audio.qc = {**audio.qc, "retried": True, "attempts": len(tries)}
+    if audio.qc.get("status") in RETRY_STATUSES:
+        audio.qc = {**audio.qc, "advice": retry_mod.advice(segment.text, audio.qc)}
+    segment.current_audio_id = audio.id
+    segment.qc_ack = False
+    segment.status = "done"
+    return SynthesisOutcome(audio, False)
+
+
+def synthesize_segment(session: Session, settings: Settings, segment: Segment, force: bool = False) -> SynthesisOutcome:
+    """不分步地合成一段：合成、质检、按需重试，直到通过或用完次数。"""
+    plan = prepare_segment(session, settings, segment, force)
+    if isinstance(plan, SynthesisOutcome):
+        return plan
+    ids = [synthesize_attempt(session, settings, plan, 0).id]
+    history = [check_attempt(session, settings, ids[0])]
+    while (nxt := next_attempt(plan, history)) is not None:
+        n, text, variant = nxt
+        ids.append(synthesize_attempt(session, settings, plan, n, text, variant).id)
+        history.append(check_attempt(session, settings, ids[-1]))
+    return finish_segment(session, plan, ids)
 
 
 def create_job(session: Session, project: Project, segment_ids: list[int] | None, force: bool) -> Job:

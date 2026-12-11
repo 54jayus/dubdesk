@@ -7,7 +7,7 @@
 | Web 客户端 | `frontend/` | Vue 3 + TypeScript + Vite，只通过 `/api/v1` 与服务端交互 |
 | API 服务 | `backend/app/api`, `services`, `models` | 业务、数据、文本流水线、LLM 调用、音频后处理 |
 | 推理引擎层 | `backend/app/engines` | 统一的 `TTSEngine` 接口，每个模型一个适配器 |
-| 生成队列 | `backend/app/workers` | 单工作线程串行使用 GPU |
+| 生成队列 | `backend/app/workers` | 单工作线程串行使用 GPU，质检线程同时回检上一段 |
 
 代码不按操作系统划分。服务端代码应能在 Windows 与 Linux 上运行；脚本分别提供 `.ps1` 与 `.sh`。
 

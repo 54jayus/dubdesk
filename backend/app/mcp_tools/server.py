@@ -197,6 +197,8 @@ def _segment_brief(session: Any, seg: Segment) -> dict[str, Any]:
     if out.current_audio and out.current_audio.qc.get("asr"):
         asr = out.current_audio.qc["asr"]
         item["asr"] = {"heard": asr.get("text"), "status": asr.get("status"), "diffs": asr.get("diffs")}
+        if advice := out.current_audio.qc.get("advice"):
+            item["advice"] = advice
     if out.hints:
         item["hints"] = [{"kind": h.kind, "text": h.text, "note": h.note, **({"locks": [lk.model_dump() for lk in h.locks]} if h.locks else {})}
                          for h in out.hints]

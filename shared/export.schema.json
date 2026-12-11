@@ -115,6 +115,7 @@
                 }
               },
               "audio_ok": { "type": "boolean" },
+              "advice": { "type": "array", "items": { "type": "string" }, "description": "自动重试用完仍未通过时的改法建议" },
               "attempts": { "type": "integer", "minimum": 1, "description": "合成次数（自动重试时大于 1）" },
               "warnings": { "type": "array", "items": { "type": "string" } },
               "hints": {

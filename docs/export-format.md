@@ -59,7 +59,7 @@ DubDesk 把一篇文稿的配音结果导出为**交付包**：一个 zip，包�
 | `segments[].speaker` | 说这段的角色名（对应 `roles[].name`），旁白和讲课为 `null` |
 | `segments[].section` | 所在节的 `index`；原文没有结构标记时为 `null` |
 | `segments[].qc` | 质检结论：`pass` 通过 / `retried` 重试后通过 / `review` 待确认 / `confirmed` 人工已确认 / `unchecked` 未回检 |
-| `segments[].qc_detail` | 质检详情（新增字段，旧版导出没有，读取方应允许缺省）：`asr`（`heard` 识别文字、`status` pass/minor/fail、`error_rate`、`diffs` 差异，未启用回检为 `null`）、`audio_ok`、`attempts` 合成次数、`warnings`、`hints` 多音字等风险提示、`pronunciations` 读音标注、`readings` 读法替换。`diffs[].start/end` 是 `spoken_text` 里的字符位置，`ignored: true` 的是不计入结论的填充音 |
+| `segments[].qc_detail` | 质检详情（新增字段，旧版导出没有，读取方应允许缺省）：`asr`（`heard` 识别文字、`status` pass/minor/fail、`error_rate`、`diffs` 差异，未启用回检为 `null`）、`audio_ok`、`attempts` 合成次数、`advice` 重试用完仍未通过时的改法建议、`warnings`、`hints` 多音字等风险提示、`pronunciations` 读音标注、`readings` 读法替换。`diffs[].start/end` 是 `spoken_text` 里的字符位置，`ignored: true` 的是不计入结论的填充音 |
 | `sections` | 原文中独占一行的 `【…】` 标记（如 `【第 3 页】`）切出的节，见下文 |
 
 ### 节（sections）：按页时间轴
